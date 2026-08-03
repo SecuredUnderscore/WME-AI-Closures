@@ -82,6 +82,383 @@ test("WME local time rejects impossible calendar values", () => {
     );
 });
 
+test("schedule expansion supports one-off, weekday, overnight, and bounded recurring closures", () => {
+    const single = Pure.schedule.expand(
+        "2026-08-01 13:00",
+        "2026-08-01 15:00",
+        null,
+    );
+    assert.equal(single.error, null);
+    assert.deepEqual(single.windows, [{
+        startLocal: "2026-08-01 13:00",
+        endLocal: "2026-08-01 15:00",
+    }]);
+
+    const weekdays = Pure.schedule.expand(
+        "2026-08-03 09:00",
+        "2026-08-03 17:00",
+        {
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+            untilDate: "2026-08-31",
+        },
+    );
+    assert.equal(weekdays.error, null);
+    assert.deepEqual(weekdays.windows[0], {
+        startLocal: "2026-08-03 09:00",
+        endLocal: "2026-08-03 17:00",
+    });
+    for (const window of weekdays.windows) {
+        assert.equal(window.startLocal.slice(10), " 09:00");
+        assert.equal(window.endLocal.slice(10), " 17:00");
+        assert.ok(window.startLocal.slice(0, 10) <= "2026-08-31");
+        const [year, month, day] = window.startLocal.slice(0, 10).split("-").map(Number);
+        const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+        assert.ok(weekday >= 1 && weekday <= 5);
+    }
+
+    const overnight = Pure.schedule.expand(
+        "2026-08-03 22:00",
+        "2026-08-04 06:00",
+        { daysOfWeek: ["MO"], untilDate: "2026-08-17" },
+    );
+    assert.equal(overnight.error, null);
+    for (const window of overnight.windows) {
+        assert.equal(window.startLocal.slice(10), " 22:00");
+        assert.equal(window.endLocal.slice(10), " 06:00");
+        const [startYear, startMonth, startDay] = window.startLocal.slice(0, 10)
+            .split("-").map(Number);
+        const startMs = Date.UTC(startYear, startMonth - 1, startDay, 22);
+        assert.equal(new Date(startMs).getUTCDay(), 1);
+        const [endYear, endMonth, endDay] = window.endLocal.slice(0, 10)
+            .split("-").map(Number);
+        const endMs = Date.UTC(endYear, endMonth - 1, endDay, 6);
+        assert.equal(endMs - startMs, 8 * 60 * 60 * 1000);
+    }
+
+    const noDays = Pure.schedule.expand(
+        "2026-08-03 09:00",
+        "2026-08-03 17:00",
+        { daysOfWeek: [], untilDate: "2026-08-31" },
+    );
+    assert.notEqual(noDays.error, null);
+    assert.deepEqual(noDays.windows, []);
+
+    const reversed = Pure.schedule.expand(
+        "2026-08-03 17:00",
+        "2026-08-03 17:00",
+        null,
+    );
+    assert.notEqual(reversed.error, null);
+    assert.deepEqual(reversed.windows, []);
+
+    const capped = Pure.schedule.expand(
+        "2026-01-01 09:00",
+        "2026-01-01 17:00",
+        {
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"],
+            untilDate: "2027-12-31",
+        },
+    );
+    assert.match(capped.error, /366/);
+    assert.deepEqual(capped.windows, []);
+});
+
+test("non-recurring schedule expansion returns one window and no exceptions", () => {
+    assert.deepEqual(
+        Pure.schedule.expand(
+            "2026-08-01 13:00",
+            "2026-08-01 15:00",
+            null,
+        ),
+        {
+            windows: [{
+                startLocal: "2026-08-01 13:00",
+                endLocal: "2026-08-01 15:00",
+            }],
+            exceptions: [],
+            runs: [[{
+                startLocal: "2026-08-01 13:00",
+                endLocal: "2026-08-01 15:00",
+            }]],
+            error: null,
+        },
+    );
+});
+
+test("schedule expansion splits runs around a skipped base occurrence", () => {
+    const withoutException = Pure.schedule.expand(
+        "2026-08-03 09:00",
+        "2026-08-03 17:00",
+        {
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+            untilDate: "2026-08-31",
+        },
+    );
+    const withSkip = Pure.schedule.expand(
+        "2026-08-03 09:00",
+        "2026-08-03 17:00",
+        {
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+            untilDate: "2026-08-31",
+            exceptions: [{
+                date: "2026-08-19",
+                skip: true,
+                direction: null,
+                description: null,
+            }],
+        },
+    );
+
+    assert.equal(withSkip.error, null);
+    assert.equal(withSkip.windows.length, withoutException.windows.length - 1);
+    assert.ok(withSkip.windows.every(
+        (window) => window.startLocal.slice(0, 10) !== "2026-08-19",
+    ));
+    assert.deepEqual(withSkip.exceptions, []);
+    assert.equal(withSkip.runs.length, 2);
+    assert.equal(withSkip.runs[0][0].startLocal.slice(0, 10), "2026-08-03");
+    assert.equal(withSkip.runs[0].at(-1).startLocal.slice(0, 10), "2026-08-18");
+    assert.equal(withSkip.runs[1][0].startLocal.slice(0, 10), "2026-08-20");
+    assert.equal(withSkip.runs[1].at(-1).startLocal.slice(0, 10), "2026-08-31");
+});
+
+test("schedule expansion splits runs around an overridden occurrence", () => {
+    const result = Pure.schedule.expand(
+        "2026-08-03 09:00",
+        "2026-08-03 17:00",
+        {
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+            untilDate: "2026-08-31",
+            exceptions: [{
+                date: "2026-08-27",
+                skip: false,
+                direction: "FROM_TO",
+                description: "One-way, eastbound allowed",
+            }],
+        },
+    );
+
+    assert.equal(result.error, null);
+    assert.ok(result.windows.every(
+        (window) => window.startLocal.slice(0, 10) !== "2026-08-27",
+    ));
+    assert.deepEqual(result.exceptions, [{
+        date: "2026-08-27",
+        startLocal: "2026-08-27 09:00",
+        endLocal: "2026-08-27 17:00",
+        direction: "FROM_TO",
+        description: "One-way, eastbound allowed",
+    }]);
+    assert.equal(result.runs.length, 2);
+    assert.equal(result.runs[0][0].startLocal.slice(0, 10), "2026-08-03");
+    assert.equal(result.runs[0].at(-1).startLocal.slice(0, 10), "2026-08-26");
+    assert.equal(result.runs[1][0].startLocal.slice(0, 10), "2026-08-28");
+    assert.equal(result.runs[1].at(-1).startLocal.slice(0, 10), "2026-08-31");
+    assert.ok(result.runs.flat().every(
+        (window) => window.startLocal.slice(0, 10) !== "2026-08-27",
+    ));
+});
+
+test("schedule expansion ignores exceptions outside the base recurrence", () => {
+    const recurrence = {
+        daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+        untilDate: "2026-08-31",
+    };
+    const withoutException = Pure.schedule.expand(
+        "2026-08-03 09:00",
+        "2026-08-03 17:00",
+        recurrence,
+    );
+    const withSundayException = Pure.schedule.expand(
+        "2026-08-03 09:00",
+        "2026-08-03 17:00",
+        {
+            ...recurrence,
+            exceptions: [{
+                date: "2026-08-30",
+                skip: false,
+                direction: "TO_FROM",
+                description: "Sunday override",
+            }],
+        },
+    );
+
+    assert.equal(withSundayException.error, null);
+    assert.deepEqual(withSundayException.windows, withoutException.windows);
+    assert.deepEqual(withSundayException.exceptions, []);
+});
+
+test("schedule summaries collapse groups and format recurrence details", () => {
+    const recurringGroup = {
+        id: "corridor-0",
+        roadName: "Despard Ave",
+        fromCrossStreet: "St Charles St",
+        toCrossStreet: "Gonzales Ave",
+        recurring: true,
+        daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+        dailyStart: "09:00",
+        dailyEnd: "17:00",
+        firstDate: "2026-08-03",
+        lastDate: "2026-08-31",
+        crossesMidnight: false,
+    };
+    const windows = ["03", "04", "05"];
+    const recurringProposals = [101, 102].flatMap((segmentId) => windows.map((day) => (
+        validRoadProposal({
+            segmentId,
+            direction: "BOTH",
+            startLocal: `2026-08-${day} 09:00`,
+            endLocal: `2026-08-${day} 17:00`,
+            group: recurringGroup,
+        })
+    )));
+
+    const [recurringSummary] = Pure.schedule.summarize(recurringProposals);
+    assert.equal(Pure.schedule.summarize(recurringProposals).length, 1);
+    assert.equal(recurringSummary.segmentCount, 2);
+    assert.deepEqual(recurringSummary.segmentIds, [101, 102]);
+    assert.equal(recurringSummary.closureCount, 6);
+    assert.equal(recurringSummary.direction, "BOTH");
+    assert.equal(
+        recurringSummary.rangeText,
+        "Despard Ave · St Charles St → Gonzales Ave",
+    );
+    assert.equal(
+        recurringSummary.scheduleText,
+        "Mon–Fri 9:00 AM–5:00 PM · Aug 3 – Aug 31, 2026",
+    );
+    assert.equal(recurringSummary.occurrenceCount, 3);
+    assert.equal(recurringSummary.countText, "3 closures × 2 segments");
+
+    const singleGroup = {
+        id: "single-once",
+        roadName: null,
+        fromCrossStreet: null,
+        toCrossStreet: null,
+        recurring: false,
+        daysOfWeek: null,
+        dailyStart: "13:00",
+        dailyEnd: "15:00",
+        firstDate: "2026-08-01",
+        lastDate: "2026-08-01",
+        crossesMidnight: false,
+    };
+    const [singleSummary] = Pure.schedule.summarize([
+        validRoadProposal({ group: singleGroup }),
+    ]);
+    assert.equal(singleSummary.scheduleText, "Aug 1, 2026 · 1:00 PM–3:00 PM");
+    assert.equal(singleSummary.countText, "1 closure");
+    assert.equal(singleSummary.segmentCount, 1);
+
+    const mixed = Pure.schedule.summarize([
+        validRoadProposal({ segmentId: 1, direction: "FORWARD", group: recurringGroup }),
+        validRoadProposal({ segmentId: 2, direction: "REVERSE", group: recurringGroup }),
+    ]);
+    assert.equal(mixed[0].direction, "MIXED");
+
+    const overnightGroup = {
+        ...recurringGroup,
+        id: "overnight",
+        dailyStart: "22:00",
+        dailyEnd: "06:00",
+        crossesMidnight: true,
+    };
+    const [overnight] = Pure.schedule.summarize([
+        validRoadProposal({ group: overnightGroup }),
+    ]);
+    assert.match(overnight.scheduleText, /10:00 PM–6:00 AM \(next day\)/);
+
+    const [sparseDays] = Pure.schedule.summarize([
+        validRoadProposal({
+            group: {
+                ...recurringGroup,
+                id: "sparse-days",
+                daysOfWeek: ["MO", "WE", "FR"],
+            },
+        }),
+    ]);
+    assert.match(sparseDays.scheduleText, /^Mon, Wed, Fri /);
+
+    const [daily] = Pure.schedule.summarize([
+        validRoadProposal({
+            group: {
+                ...recurringGroup,
+                id: "daily",
+                daysOfWeek: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"],
+            },
+        }),
+    ]);
+    assert.match(daily.scheduleText, /^Daily /);
+
+    const [fallback] = Pure.schedule.summarize([validRoadProposal()]);
+    assert.equal(fallback.groupId, "single-123-2026-08-01 13:00");
+    assert.equal(fallback.segmentCount, 1);
+    assert.equal(fallback.closureCount, 1);
+    assert.equal(fallback.scheduleText, "Aug 1, 2026 · 1:00 PM–3:00 PM");
+});
+
+test("schedule summaries expose shared corridors, direction labels, and single dates", () => {
+    const shared = {
+        corridorId: "corridor-0",
+        roadName: "Despard Ave",
+        fromCrossStreet: "St Charles St",
+        toCrossStreet: "Gonzales Ave",
+        daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+        dailyStart: "09:00",
+        dailyEnd: "17:00",
+        crossesMidnight: false,
+    };
+    const proposals = [
+        validRoadProposal({
+            direction: "BOTH",
+            group: {
+                ...shared,
+                id: "corridor-0-run-0",
+                isException: false,
+                recurring: true,
+                firstDate: "2026-08-03",
+                lastDate: "2026-08-26",
+            },
+        }),
+        validRoadProposal({
+            direction: "REVERSE",
+            group: {
+                ...shared,
+                id: "corridor-0-exc-2026-08-27",
+                isException: true,
+                recurring: true,
+                firstDate: "2026-08-27",
+                lastDate: "2026-08-27",
+            },
+        }),
+        validRoadProposal({
+            direction: "BOTH",
+            group: {
+                ...shared,
+                id: "corridor-0-run-1",
+                isException: false,
+                recurring: true,
+                firstDate: "2026-08-28",
+                lastDate: "2026-08-31",
+            },
+        }),
+    ];
+
+    const summaries = Pure.schedule.summarize(proposals);
+    assert.deepEqual(summaries.map((summary) => summary.corridorId), [
+        "corridor-0",
+        "corridor-0",
+        "corridor-0",
+    ]);
+    assert.deepEqual(summaries.map((summary) => summary.directionLabel), [
+        "Two-way",
+        "One-way (B→A)",
+        "Two-way",
+    ]);
+    assert.equal(summaries[1].scheduleText, "Aug 27, 2026 · 9:00 AM–5:00 PM");
+    assert.doesNotMatch(summaries[1].scheduleText, /Aug 27 – Aug 27/);
+});
+
 test("proposal schema accepts a valid road proposal and derives SDK dates", () => {
     const proposal = validRoadProposal();
     const result = Pure.proposalSchema.validate([proposal], new Set([123]));
@@ -165,6 +542,80 @@ test("corridor resolution emits one BOTH proposal per path segment", () => {
     assert.equal(result.proposals.length, 2);
     assert.deepEqual(result.proposals.map((proposal) => proposal.segmentId), [900, 901]);
     assert.ok(result.proposals.every((proposal) => proposal.direction === "BOTH"));
+});
+
+test("corridor resolution emits separate base and override exception groups", () => {
+    const graph = [
+        segment(900, 1, 2, ["Main St"], [[-123.002, 49], [-123.001, 49]]),
+        segment(901, 2, 3, ["Main St"], [[-123.001, 49], [-123, 49]]),
+        segment(910, 1, 10, ["First Ave"], [[-123.002, 49], [-123.002, 49.001]]),
+        segment(911, 3, 11, ["Third Ave"], [[-123, 49], [-123, 49.001]]),
+    ];
+    const result = Pure.corridor.resolve([{
+        ...roadRangeIntent(),
+        direction: "BOTH",
+        startLocal: "2026-08-03 09:00",
+        endLocal: "2026-08-03 17:00",
+        recurrence: {
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+            untilDate: "2026-08-31",
+            exceptions: [{
+                date: "2026-08-27",
+                skip: false,
+                direction: "TO_FROM",
+                description: "One-way, eastbound allowed",
+            }],
+        },
+    }], graph);
+
+    assert.deepEqual(result.errors, []);
+    const summaries = Pure.schedule.summarize(result.proposals);
+    assert.equal(summaries.length, 3);
+    assert.deepEqual(
+        summaries.map((summary) => ({
+            groupId: summary.groupId,
+            corridorId: summary.corridorId,
+            occurrenceCount: summary.occurrenceCount,
+            segmentCount: summary.segmentCount,
+            direction: summary.direction,
+        })),
+        [
+            {
+                groupId: "corridor-0-run-0",
+                corridorId: "corridor-0",
+                occurrenceCount: 18,
+                segmentCount: 2,
+                direction: "BOTH",
+            },
+            {
+                groupId: "corridor-0-exc-2026-08-27",
+                corridorId: "corridor-0",
+                occurrenceCount: 1,
+                segmentCount: 2,
+                direction: "REVERSE",
+            },
+            {
+                groupId: "corridor-0-run-1",
+                corridorId: "corridor-0",
+                occurrenceCount: 2,
+                segmentCount: 2,
+                direction: "BOTH",
+            },
+        ],
+    );
+    assert.ok(result.proposals.every((proposal) => (
+        proposal.group.corridorId === "corridor-0"
+    )));
+    assert.ok(result.proposals
+        .filter((proposal) => proposal.group.id.includes("-run-"))
+        .every((proposal) => proposal.group.isException === false));
+    const exceptionProposals = result.proposals.filter(
+        (proposal) => proposal.group.id === "corridor-0-exc-2026-08-27",
+    );
+    assert.ok(exceptionProposals.every((proposal) => proposal.group.isException === true));
+    assert.ok(exceptionProposals.every(
+        (proposal) => proposal.description === "One-way, eastbound allowed",
+    ));
 });
 
 test("node closure model counts distinct proposed incident segments", () => {

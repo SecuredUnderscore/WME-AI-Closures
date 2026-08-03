@@ -179,6 +179,293 @@ const Pure = (() => {
         return new Date(sdkMs).toISOString().slice(0, 16).replace("T", " ");
     }
 
+    function expandSchedule(startLocal, endLocal, recurrence) {
+        let startMs;
+        let endMs;
+        try {
+            startMs = parseLocalDateTime(startLocal);
+        } catch (error) {
+            return { windows: [], exceptions: [], runs: [], error: `startLocal ${error.message}` };
+        }
+        try {
+            endMs = parseLocalDateTime(endLocal);
+        } catch (error) {
+            return { windows: [], exceptions: [], runs: [], error: `endLocal ${error.message}` };
+        }
+        if (endMs <= startMs) {
+            return {
+                windows: [],
+                exceptions: [],
+                runs: [],
+                error: "endLocal must be later than startLocal",
+            };
+        }
+        if (recurrence === null) {
+            const window = { startLocal, endLocal };
+            return { windows: [window], exceptions: [], runs: [[window]], error: null };
+        }
+
+        const weekdayIndexes = Object.freeze({
+            SU: 0,
+            MO: 1,
+            TU: 2,
+            WE: 3,
+            TH: 4,
+            FR: 5,
+            SA: 6,
+        });
+        if (!Array.isArray(recurrence?.daysOfWeek)
+            || recurrence.daysOfWeek.length === 0
+            || recurrence.daysOfWeek.some((token) => !hasOwn(weekdayIndexes, token))) {
+            return {
+                windows: [],
+                exceptions: [],
+                runs: [],
+                error: "recurrence.daysOfWeek must be a non-empty list of MO,TU,WE,TH,FR,SA,SU",
+            };
+        }
+        if (typeof recurrence.untilDate !== "string"
+            || !/^\d{4}-\d{2}-\d{2}$/.test(recurrence.untilDate)) {
+            return {
+                windows: [],
+                exceptions: [],
+                runs: [],
+                error: "recurrence.untilDate must use YYYY-MM-DD format",
+            };
+        }
+
+        let untilMs;
+        try {
+            untilMs = parseLocalDateTime(`${recurrence.untilDate} 23:59`);
+        } catch (error) {
+            return {
+                windows: [],
+                exceptions: [],
+                runs: [],
+                error: `recurrence.untilDate ${error.message}`,
+            };
+        }
+        if (untilMs < startMs) {
+            return {
+                windows: [],
+                exceptions: [],
+                runs: [],
+                error: "recurrence.untilDate must not be before the start date",
+            };
+        }
+
+        const durationMs = endMs - startMs;
+        const start = new Date(startMs);
+        const startYear = start.getUTCFullYear();
+        const startMonth = start.getUTCMonth();
+        const startDay = start.getUTCDate();
+        const startHour = start.getUTCHours();
+        const startMinute = start.getUTCMinutes();
+        const includedWeekdays = new Set(recurrence.daysOfWeek.map((token) => (
+            weekdayIndexes[token]
+        )));
+        const exceptionByDate = new Map(
+            (Array.isArray(recurrence.exceptions) ? recurrence.exceptions : [])
+                .map((exception) => [exception?.date, exception]),
+        );
+        const windows = [];
+        const exceptions = [];
+        const runs = [];
+        let currentRun = [];
+        let baseOccurrenceCount = 0;
+
+        const closeCurrentRun = () => {
+            if (currentRun.length > 0) runs.push(currentRun);
+            currentRun = [];
+        };
+
+        for (let dayOffset = 0; ; dayOffset += 1) {
+            const winStartMs = Date.UTC(
+                startYear,
+                startMonth,
+                startDay + dayOffset,
+                startHour,
+                startMinute,
+            );
+            if (winStartMs > untilMs) break;
+            if (!includedWeekdays.has(new Date(winStartMs).getUTCDay())) continue;
+            if (baseOccurrenceCount >= 366) {
+                return {
+                    windows: [],
+                    exceptions: [],
+                    runs: [],
+                    error: "recurring schedule expands to more than 366 closures; narrow the date range",
+                };
+            }
+            baseOccurrenceCount += 1;
+            const occurrenceStartLocal = formatLocalDateTime(winStartMs);
+            const occurrenceEndLocal = formatLocalDateTime(winStartMs + durationMs);
+            const date = occurrenceStartLocal.slice(0, 10);
+            const exception = exceptionByDate.get(date);
+            if (exception?.skip === true) {
+                closeCurrentRun();
+                continue;
+            }
+            if (exception?.skip === false
+                && (exception.direction !== null || exception.description !== null)) {
+                closeCurrentRun();
+                exceptions.push({
+                    date,
+                    startLocal: occurrenceStartLocal,
+                    endLocal: occurrenceEndLocal,
+                    direction: exception.direction,
+                    description: exception.description,
+                });
+                continue;
+            }
+            const window = {
+                startLocal: occurrenceStartLocal,
+                endLocal: occurrenceEndLocal,
+            };
+            windows.push(window);
+            currentRun.push(window);
+        }
+        closeCurrentRun();
+
+        if (windows.length === 0 && exceptions.length === 0) {
+            return {
+                windows: [],
+                exceptions: [],
+                runs: [],
+                error: "recurrence produced no closures in the given date range",
+            };
+        }
+        return { windows, exceptions, runs, error: null };
+    }
+
+    const SCHEDULE_DAY_ORDER = Object.freeze(["MO", "TU", "WE", "TH", "FR", "SA", "SU"]);
+    const SCHEDULE_DAY_LABELS = Object.freeze({
+        MO: "Mon", TU: "Tue", WE: "Wed", TH: "Thu", FR: "Fri", SA: "Sat", SU: "Sun",
+    });
+    const SCHEDULE_MONTH_LABELS = Object.freeze([
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]);
+
+    function scheduleTimeText(value) {
+        const match = /^(\d{2}):(\d{2})$/.exec(value || "");
+        if (!match) return value || "";
+        const hour = Number(match[1]);
+        const displayHour = hour % 12 || 12;
+        return `${displayHour}:${match[2]} ${hour < 12 ? "AM" : "PM"}`;
+    }
+
+    function scheduleDayText(daysOfWeek) {
+        const included = new Set(Array.isArray(daysOfWeek) ? daysOfWeek : []);
+        const ordered = SCHEDULE_DAY_ORDER.filter((day) => included.has(day));
+        if (ordered.length === SCHEDULE_DAY_ORDER.length) return "Daily";
+        if (ordered.length >= 3) {
+            const indexes = ordered.map((day) => SCHEDULE_DAY_ORDER.indexOf(day));
+            const contiguous = indexes.every((index, position) => (
+                position === 0 || index === indexes[position - 1] + 1
+            ));
+            if (contiguous) {
+                return `${SCHEDULE_DAY_LABELS[ordered[0]]}–${SCHEDULE_DAY_LABELS[ordered[ordered.length - 1]]}`;
+            }
+        }
+        return ordered.map((day) => SCHEDULE_DAY_LABELS[day]).join(", ");
+    }
+
+    function scheduleDateText(value) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
+        if (!match) return value || "";
+        return `${SCHEDULE_MONTH_LABELS[Number(match[2]) - 1]} ${Number(match[3])}`;
+    }
+
+    function summarizeSchedule(proposals) {
+        if (!Array.isArray(proposals)) return [];
+        const grouped = new Map();
+
+        proposals.forEach((proposal, index) => {
+            if (!proposal || typeof proposal !== "object") return;
+            const hasGroup = proposal.group && typeof proposal.group === "object";
+            const group = hasGroup ? proposal.group : {
+                id: `single-${proposal.segmentId}-${proposal.startLocal}`,
+                roadName: null,
+                fromCrossStreet: null,
+                toCrossStreet: null,
+                recurring: false,
+                daysOfWeek: null,
+                dailyStart: proposal.startLocal?.slice(11) || "",
+                dailyEnd: proposal.endLocal?.slice(11) || "",
+                firstDate: proposal.startLocal?.slice(0, 10) || "",
+                lastDate: proposal.startLocal?.slice(0, 10) || "",
+                crossesMidnight: (proposal.endLocal?.slice(0, 10) || "")
+                    > (proposal.startLocal?.slice(0, 10) || ""),
+            };
+            const key = hasGroup ? `group-${group.id}` : `singleton-${index}`;
+            if (!grouped.has(key)) grouped.set(key, { group, proposals: [] });
+            grouped.get(key).proposals.push(proposal);
+        });
+
+        return [...grouped.values()].map(({ group, proposals: groupProposals }) => {
+            const segmentIds = [...new Set(groupProposals
+                .map((proposal) => proposal.segmentId)
+                .filter((segmentId) => Number.isFinite(segmentId)))]
+                .sort((left, right) => left - right);
+            const directions = new Set(groupProposals.map((proposal) => proposal.direction));
+            const direction = directions.size === 1 ? [...directions][0] : "MIXED";
+            const directionLabel = ({
+                BOTH: "Two-way",
+                FORWARD: "One-way (A→B)",
+                REVERSE: "One-way (B→A)",
+                MIXED: "Mixed directions",
+            })[direction] ?? direction;
+            const timeRange = `${scheduleTimeText(group.dailyStart)}–${scheduleTimeText(group.dailyEnd)}`
+                + (group.crossesMidnight ? " (next day)" : "");
+            const firstYear = group.firstDate?.slice(0, 4) || "";
+            const lastYear = group.lastDate?.slice(0, 4) || "";
+            const scheduleText = group.firstDate === group.lastDate
+                ? `${scheduleDateText(group.firstDate)}, ${firstYear} · ${timeRange}`
+                : (group.recurring
+                    ? `${scheduleDayText(group.daysOfWeek)} ${timeRange} · ${scheduleDateText(group.firstDate)} – ${scheduleDateText(group.lastDate)}, ${lastYear}`
+                    : `${scheduleDateText(group.firstDate)}, ${firstYear} · ${timeRange}`);
+            const crossStreetRange = group.fromCrossStreet && group.toCrossStreet
+                ? ` · ${group.fromCrossStreet} → ${group.toCrossStreet}`
+                : "";
+            const segmentCount = segmentIds.length;
+            const closureCount = groupProposals.length;
+            // Occurrences per segment: for uniform recurring/manual groups every
+            // segment carries the same window count, so this reads as
+            // "N closures × M segments" (total = N × M). Falls back to the raw
+            // total when the group is uneven.
+            const occurrenceCount = segmentCount > 0 && closureCount % segmentCount === 0
+                ? closureCount / segmentCount
+                : closureCount;
+            return {
+                groupId: group.id,
+                corridorId: group.corridorId ?? group.id,
+                roadName: group.roadName ?? null,
+                fromCrossStreet: group.fromCrossStreet ?? null,
+                toCrossStreet: group.toCrossStreet ?? null,
+                recurring: Boolean(group.recurring),
+                daysOfWeek: group.daysOfWeek ?? null,
+                dailyStart: group.dailyStart,
+                dailyEnd: group.dailyEnd,
+                firstDate: group.firstDate,
+                lastDate: group.lastDate,
+                crossesMidnight: Boolean(group.crossesMidnight),
+                segmentIds,
+                segmentCount,
+                closureCount,
+                occurrenceCount,
+                direction,
+                directionLabel,
+                rangeText: group.roadName
+                    ? `${group.roadName}${crossStreetRange}`
+                    : `${segmentCount} segment${segmentCount === 1 ? "" : "s"}`,
+                scheduleText,
+                countText: `${occurrenceCount} closure${occurrenceCount === 1 ? "" : "s"}`
+                    + (segmentCount === 1 ? "" : ` × ${segmentCount} segments`),
+            };
+        });
+    }
+
     function proposalGeometry(lineString, isForward) {
         const coordinates = lineString?.coordinates;
         if (!Array.isArray(coordinates) || coordinates.length < 2
@@ -435,14 +722,55 @@ const Pure = (() => {
                 errors.push(`${prefix}: direction must be FROM_TO, TO_FROM, or BOTH.`);
                 return;
             }
-            try {
-                const start = parseLocalDateTime(intent.startLocal);
-                const end = parseLocalDateTime(intent.endLocal);
-                if (end <= start) throw new RangeError("endLocal must be later than startLocal");
-            } catch (error) {
-                errors.push(`${prefix}: ${error.message}.`);
+            const scheduleResult = expandSchedule(
+                intent.startLocal,
+                intent.endLocal,
+                intent.recurrence ?? null,
+            );
+            if (scheduleResult.error) {
+                errors.push(`${prefix}: ${scheduleResult.error}`);
                 return;
             }
+            const { runs, exceptions } = scheduleResult;
+            const corridorId = `corridor-${intentIndex}`;
+            const baseGroups = runs.map((run, runIndex) => {
+                const first = run[0];
+                const last = run[run.length - 1];
+                return {
+                    id: `${corridorId}-run-${runIndex}`,
+                    corridorId,
+                    isException: false,
+                    roadName: intent.roadName ?? null,
+                    fromCrossStreet: intent.fromCrossStreet ?? null,
+                    toCrossStreet: intent.toCrossStreet ?? null,
+                    recurring: (intent.recurrence ?? null) !== null,
+                    daysOfWeek: intent.recurrence?.daysOfWeek ?? null,
+                    dailyStart: first.startLocal.slice(11),
+                    dailyEnd: first.endLocal.slice(11),
+                    firstDate: first.startLocal.slice(0, 10),
+                    lastDate: last.startLocal.slice(0, 10),
+                    crossesMidnight: first.endLocal.slice(0, 10) > first.startLocal.slice(0, 10),
+                };
+            });
+            const exceptionGroups = new Map(exceptions.map((exception) => [
+                exception.date,
+                {
+                    id: `${corridorId}-exc-${exception.date}`,
+                    corridorId,
+                    isException: true,
+                    roadName: intent.roadName ?? null,
+                    fromCrossStreet: intent.fromCrossStreet ?? null,
+                    toCrossStreet: intent.toCrossStreet ?? null,
+                    recurring: false,
+                    daysOfWeek: null,
+                    dailyStart: exception.startLocal.slice(11),
+                    dailyEnd: exception.endLocal.slice(11),
+                    firstDate: exception.date,
+                    lastDate: exception.date,
+                    crossesMidnight: exception.endLocal.slice(0, 10)
+                        > exception.startLocal.slice(0, 10),
+                },
+            ]));
             if (typeof intent.description !== "string" || typeof intent.isPermanent !== "boolean") {
                 errors.push(`${prefix}: description and isPermanent are invalid.`);
                 return;
@@ -574,37 +902,62 @@ const Pure = (() => {
 
             const intentProposals = [];
             let unavailableDirectionSegmentId = null;
-            for (const edge of path) {
+            const resolveEdgeDirection = (edge, directionValue) => {
                 const forwardAlongPath = edge.segment.fromNodeId === edge.fromNodeId;
                 const forwardExists = Boolean(edge.segment.isAtoB || edge.segment.isTwoWay);
                 const reverseExists = Boolean(edge.segment.isBtoA || edge.segment.isTwoWay);
                 const alongPathDirection = forwardAlongPath ? "FORWARD" : "REVERSE";
                 const oppositeDirection = forwardAlongPath ? "REVERSE" : "FORWARD";
                 let direction;
-                if (intent.direction === "FROM_TO") direction = alongPathDirection;
-                else if (intent.direction === "TO_FROM") direction = oppositeDirection;
+                if (directionValue === "FROM_TO") direction = alongPathDirection;
+                else if (directionValue === "TO_FROM") direction = oppositeDirection;
                 else if (forwardExists && reverseExists) direction = "BOTH";
                 else if (forwardExists) direction = "FORWARD";
                 else if (reverseExists) direction = "REVERSE";
-                else continue;
+                else return { unavailable: true };
 
                 const directionExists = direction === "BOTH"
                     || (direction === "FORWARD" ? forwardExists : reverseExists);
-                if (!directionExists) {
-                    unavailableDirectionSegmentId = edge.segment.id;
-                    continue;
-                }
-                intentProposals.push({
-                    kind: "road",
-                    segmentId: edge.segment.id,
-                    direction,
-                    isPermanent: intent.isPermanent,
-                    startLocal: intent.startLocal,
-                    endLocal: intent.endLocal,
+                return directionExists ? { direction } : { unavailable: true };
+            };
+            const scheduleVariants = [
+                ...runs.map((run, runIndex) => ({
+                    startLocal: run[0].startLocal,
+                    occurrences: run,
+                    direction: intent.direction,
                     description: intent.description,
-                    eventId: null,
-                    confidence: 1,
-                });
+                    group: baseGroups[runIndex],
+                })),
+                ...exceptions.map((exception) => ({
+                    startLocal: exception.startLocal,
+                    occurrences: [exception],
+                    direction: exception.direction ?? intent.direction,
+                    description: exception.description ?? intent.description,
+                    group: exceptionGroups.get(exception.date),
+                })),
+            ].sort((left, right) => left.startLocal.localeCompare(right.startLocal));
+            for (const edge of path) {
+                for (const variant of scheduleVariants) {
+                    const resolvedDirection = resolveEdgeDirection(edge, variant.direction);
+                    if (resolvedDirection.unavailable) {
+                        unavailableDirectionSegmentId = edge.segment.id;
+                        continue;
+                    }
+                    for (const occurrence of variant.occurrences) {
+                        intentProposals.push({
+                            kind: "road",
+                            segmentId: edge.segment.id,
+                            direction: resolvedDirection.direction,
+                            isPermanent: intent.isPermanent,
+                            startLocal: occurrence.startLocal,
+                            endLocal: occurrence.endLocal,
+                            description: variant.description,
+                            eventId: null,
+                            confidence: 1,
+                            group: variant.group,
+                        });
+                    }
+                }
             }
             if (unavailableDirectionSegmentId !== null) {
                 errors.push(`${prefix}: requested travel direction is unavailable on segment ${unavailableDirectionSegmentId}; no part of this range was proposed.`);
@@ -620,6 +973,7 @@ const Pure = (() => {
         proposalSchema: Object.freeze({ validate: validateProposals }),
         directionMap: Object.freeze({ label: directionLabel, expandDirections }),
         wmeTime: Object.freeze({ parseLocalDateTime, formatLocalDateTime }),
+        schedule: Object.freeze({ expand: expandSchedule, summarize: summarizeSchedule }),
         proposalMap: Object.freeze({ geometry: proposalGeometry }),
         corridor: Object.freeze({ normalizeRoadName, resolve: resolveCorridorIntents }),
         nodes: Object.freeze({ model: nodeClosureModel }),
@@ -718,6 +1072,15 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures .rejected { color: #a12622; }
             .wme-ai-closures .proposal-button { background: transparent; color: #202124; margin: 0; padding: 4px; text-align: left; width: 100%; }
             .wme-ai-closures .proposal-button:hover, .wme-ai-closures .proposal-button.selected { background: #e8f0fe; }
+            .wme-ai-closures .corridor-card, .waic-editor .corridor-card { margin-top: 8px; }
+            .wme-ai-closures .corridor-head, .waic-editor .corridor-head { margin: 0 0 4px; }
+            .wme-ai-closures .corridor-card .group-list, .waic-editor .corridor-card .group-list { margin-left: 8px; }
+            .wme-ai-closures .group-list, .waic-editor .group-list { display: flex; flex-direction: column; gap: 6px; list-style: none; margin: 6px 0 0; padding: 0; }
+            .wme-ai-closures .group-item, .waic-editor .group-item { background: #fff; border: 1px solid #d0d4da; border-left: 3px solid transparent; border-radius: 4px; color: #202124; cursor: pointer; display: block; font: inherit; padding: 7px 9px; text-align: left; width: 100%; }
+            .wme-ai-closures .group-item:hover, .waic-editor .group-item:hover { border-color: #9aa0a6; }
+            .wme-ai-closures .group-item.selected, .waic-editor .group-item.selected { background: #eef4fe; border-left-color: #1769e0; }
+            .wme-ai-closures .group-item p, .waic-editor .group-item p { margin: 2px 0; }
+            .wme-ai-closures .group-item .hint, .waic-editor .group-item .hint { color: #5f6368; font-size: 12px; }
             .wme-ai-closures .map-review { border: 1px solid #d5d9df; border-radius: 4px; margin-top: 10px; padding: 8px; }
             .wme-ai-closures .map-review h3 { font-size: 14px; margin: 0 0 5px; }
             .wme-ai-closures .map-review p { margin: 4px 0; }
@@ -739,6 +1102,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .waic-editor .swatch { color: #d93025; font-size: 15px; font-weight: 700; }
             .waic-editor .detail { background: #f5f7fa; border-radius: 4px; margin-top: 8px; padding: 7px; }
             .waic-editor .detail p { margin: 2px 0; }
+            .waic-editor .detail .hint { color: #5f6368; font-size: 12px; }
             .waic-editor textarea { border: 1px solid #b8bdc4; border-radius: 4px; font: inherit; min-height: 72px; padding: 7px; resize: vertical; width: 100%; }
             .waic-editor .warning { color: #8a4b00; margin: 5px 0; white-space: pre-wrap; }
             .waic-editor .error { color: #a12622; margin: 5px 0; white-space: pre-wrap; }
@@ -836,8 +1200,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
         let proposalLayerInitialized = false;
         const featureProposalIndexes = new Map();
+        const featureSegmentMembers = new Map();
         const featureNodeIds = new Map();
-        let proposalSelectedHandler = () => {};
+        let mapSegmentSelectedHandler = () => {};
         let nodeSelectedHandler = () => {};
 
         function ensureProposalLayer() {
@@ -918,8 +1283,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         nodeSelectedHandler(nodeId);
                         return;
                     }
-                    const proposalIndex = featureProposalIndexes.get(id);
-                    if (proposalIndex !== undefined) proposalSelectedHandler(proposalIndex);
+                    const segmentMembers = featureSegmentMembers.get(id);
+                    if (segmentMembers !== undefined) mapSegmentSelectedHandler(segmentMembers);
                 },
             });
             sdk.Map.setLayerVisibility({ layerName: PROPOSAL_LAYER, visibility: false });
@@ -931,19 +1296,37 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const missingSegmentIds = [];
             const nodeCoordinates = new Map();
             featureProposalIndexes.clear();
+            featureSegmentMembers.clear();
             featureNodeIds.clear();
+            const proposalKeys = new Map();
             proposals.forEach((proposal, index) => {
+                const key = `${proposal.segmentId}::${proposal.direction}`;
+                if (!proposalKeys.has(key)) {
+                    proposalKeys.set(key, {
+                        segmentId: proposal.segmentId,
+                        direction: proposal.direction,
+                        representativeIndex: index,
+                        memberIndexes: [],
+                        selected: false,
+                    });
+                }
+                const descriptor = proposalKeys.get(key);
+                descriptor.memberIndexes.push(index);
+                if (selectedIndexes.has(index)) descriptor.selected = true;
+            });
+
+            for (const descriptor of proposalKeys.values()) {
                 let segment;
                 try {
-                    segment = sdk.DataModel.Segments.getById({ segmentId: proposal.segmentId });
+                    segment = sdk.DataModel.Segments.getById({ segmentId: descriptor.segmentId });
                 } catch (_error) {
                     segment = null;
                 }
                 if (!segment) {
-                    missingSegmentIds.push(proposal.segmentId);
-                    return;
+                    missingSegmentIds.push(descriptor.segmentId);
+                    continue;
                 }
-                proposalSegmentIndex.set(proposal.segmentId, {
+                proposalSegmentIndex.set(descriptor.segmentId, {
                     fromNodeId: segment.fromNodeId,
                     toNodeId: segment.toNodeId,
                 });
@@ -966,15 +1349,16 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 }
                 let directionalGeometries;
                 try {
-                    directionalGeometries = Pure.directionMap.expandDirections(proposal).map((unit) => ({
+                    directionalGeometries = Pure.directionMap.expandDirections({
+                        direction: descriptor.direction,
+                    }).map((unit) => ({
                         ...unit,
                         geometry: Pure.proposalMap.geometry(segment.geometry, unit.isForward),
                     }));
                 } catch (_error) {
-                    missingSegmentIds.push(proposal.segmentId);
-                    return;
+                    missingSegmentIds.push(descriptor.segmentId);
+                    continue;
                 }
-                const selected = selectedIndexes.has(index) ? 1 : 0;
                 const definitions = [[
                     "line",
                     directionalGeometries[0].geometry.directedLine,
@@ -990,21 +1374,22 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     ]);
                 }
                 for (const [kind, featureGeometry, extraProperties, idSuffix] of definitions) {
-                    const id = `proposal-${index}-${idSuffix}`;
-                    featureProposalIndexes.set(id, index);
+                    const id = `seg-${descriptor.segmentId}-${descriptor.direction}-${idSuffix}`;
+                    featureProposalIndexes.set(id, descriptor.representativeIndex);
+                    featureSegmentMembers.set(id, descriptor.memberIndexes);
                     features.push({
                         id,
                         type: "Feature",
                         geometry: featureGeometry,
                         properties: {
                             kind,
-                            proposalIndex: index,
-                            selected,
+                            proposalIndex: descriptor.representativeIndex,
+                            selected: descriptor.selected ? 1 : 0,
                             ...extraProperties,
                         },
                     });
                 }
-            });
+            }
 
             const nodeModel = Pure.nodes.model(proposals, proposalSegmentIndex);
             const activeNodeIds = new Set(nodeModel.map((descriptor) => descriptor.nodeId));
@@ -1269,6 +1654,49 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                                     type: "string",
                                     pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$",
                                 },
+                                recurrence: {
+                                    type: ["object", "null"],
+                                    additionalProperties: false,
+                                    properties: {
+                                        daysOfWeek: {
+                                            type: "array",
+                                            items: {
+                                                type: "string",
+                                                enum: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"],
+                                            },
+                                        },
+                                        untilDate: {
+                                            type: "string",
+                                            pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+                                        },
+                                        exceptions: {
+                                            type: "array",
+                                            items: {
+                                                type: "object",
+                                                additionalProperties: false,
+                                                properties: {
+                                                    date: {
+                                                        type: "string",
+                                                        pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+                                                    },
+                                                    skip: { type: "boolean" },
+                                                    direction: {
+                                                        type: ["string", "null"],
+                                                        enum: ["FROM_TO", "TO_FROM", "BOTH", null],
+                                                    },
+                                                    description: { type: ["string", "null"] },
+                                                },
+                                                required: [
+                                                    "date",
+                                                    "skip",
+                                                    "direction",
+                                                    "description",
+                                                ],
+                                            },
+                                        },
+                                    },
+                                    required: ["daysOfWeek", "untilDate", "exceptions"],
+                                },
                                 description: { type: "string" },
                                 isPermanent: { type: "boolean" },
                             },
@@ -1279,6 +1707,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                                 "direction",
                                 "startLocal",
                                 "endLocal",
+                                "recurrence",
                                 "description",
                                 "isPermanent",
                             ],
@@ -1311,6 +1740,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 "Return startLocal and endLocal in YYYY-MM-DD HH:mm format.",
                 "Times are local wall-clock times at the road location, matching WME's closure form.",
                 "endLocal must be later than startLocal.",
+                "startLocal and endLocal always describe the FIRST occurrence's window: its date, its daily start time, and (via start-to-end span) each occurrence's duration.",
+                "If the request repeats on a schedule (e.g. 'daily 9am-5pm Monday-Friday until Aug 31'), set recurrence.daysOfWeek to the weekdays it applies to (MO,TU,WE,TH,FR,SA,SU) and recurrence.untilDate to the last calendar date it runs, inclusive (YYYY-MM-DD). Set startLocal to the first day at the daily start time and endLocal to that same first day at the daily end time. For 'daily' with no weekday restriction include all seven days.",
+                "If the request carves out specific dates from the recurring rule (e.g. 'except Aug 27 where it is one-way eastbound', or 'except Sept 1, no closure'), list them in recurrence.exceptions. Each exception has date (YYYY-MM-DD), skip (true when there is NO closure that day), direction (FROM_TO, TO_FROM, BOTH, or null to keep the base direction), and description (a short note, or null to keep the base).",
+                "An exception's direction names the CLOSED travel direction. If the request says a direction is 'allowed', 'open', or 'one-way <X>', close the OPPOSITE direction (e.g. 'one-way allowed eastbound' means eastbound stays open, so close the westbound direction).",
+                "Leave recurrence.exceptions as an empty array when the request has no per-date exceptions.",
+                "If the request is a single one-off closure, set recurrence to null.",
             ].join(" ");
 
             const requestBody = {
@@ -1388,6 +1823,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 `The user's current calendar date is ${today}; resolve relative dates against it.`,
                 "Return startLocal and endLocal in YYYY-MM-DD HH:mm format.",
                 "endLocal must be later than startLocal.",
+                "startLocal and endLocal always describe the FIRST occurrence's window: its date, its daily start time, and (via start-to-end span) each occurrence's duration.",
+                "If the request repeats on a schedule (e.g. 'daily 9am-5pm Monday-Friday until Aug 31'), set recurrence.daysOfWeek to the weekdays it applies to (MO,TU,WE,TH,FR,SA,SU) and recurrence.untilDate to the last calendar date it runs, inclusive (YYYY-MM-DD). Set startLocal to the first day at the daily start time and endLocal to that same first day at the daily end time. For 'daily' with no weekday restriction include all seven days.",
+                "If the request is a single one-off closure, set recurrence to null.",
                 "Set isPermanent to false unless the user explicitly describes a permanent closure.",
                 "Use a short description suitable for a WME road closure.",
             ].join(" ");
@@ -1403,10 +1841,28 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         type: "string",
                         pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$",
                     },
+                    recurrence: {
+                        type: ["object", "null"],
+                        additionalProperties: false,
+                        properties: {
+                            daysOfWeek: {
+                                type: "array",
+                                items: {
+                                    type: "string",
+                                    enum: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"],
+                                },
+                            },
+                            untilDate: {
+                                type: "string",
+                                pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+                            },
+                        },
+                        required: ["daysOfWeek", "untilDate"],
+                    },
                     isPermanent: { type: "boolean" },
                     description: { type: "string" },
                 },
-                required: ["startLocal", "endLocal", "isPermanent", "description"],
+                required: ["startLocal", "endLocal", "recurrence", "isPermanent", "description"],
             };
             const requestBody = {
                 model,
@@ -1453,6 +1909,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                             if (!parsed || typeof parsed !== "object"
                                 || typeof parsed.startLocal !== "string"
                                 || typeof parsed.endLocal !== "string"
+                                || (parsed.recurrence !== null
+                                    && (typeof parsed.recurrence !== "object"
+                                        || Array.isArray(parsed.recurrence)))
                                 || typeof parsed.isPermanent !== "boolean"
                                 || typeof parsed.description !== "string") {
                                 throw new Error("The structured response did not contain closure attributes.");
@@ -1486,6 +1945,79 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             container.append(details);
         }
 
+        function renderGroupSummaries(container, summaries) {
+            for (const summary of summaries) {
+                const directionText = summary.direction === "MIXED"
+                    ? "Mixed directions"
+                    : Pure.directionMap.label({ direction: summary.direction });
+                const block = element("div");
+                const rangeLine = element("p");
+                rangeLine.append(element("strong", {}, summary.rangeText));
+                block.append(
+                    rangeLine,
+                    element("p", {}, `${directionText} · ${summary.scheduleText}`),
+                    element("p", { className: "hint" }, summary.countText),
+                );
+                container.append(block);
+            }
+        }
+
+        // Renders one corridor card with a selectable line per schedule variant.
+        // Clicking a variant passes its first proposal index to selectProposal,
+        // which expands the selection to the whole schedule group.
+        function renderGroupList(container, proposals, selectedIndexes, onSelect) {
+            const summaries = Pure.schedule.summarize(proposals);
+            const bindings = [];
+            const bindingByKey = new Map();
+            proposals.forEach((proposal, index) => {
+                const hasGroup = proposal?.group && typeof proposal.group === "object";
+                const key = hasGroup ? `group-${proposal.group.id}` : `singleton-${index}`;
+                if (!bindingByKey.has(key)) {
+                    const binding = { firstIndex: index, memberIndexes: [] };
+                    bindingByKey.set(key, binding);
+                    bindings.push(binding);
+                }
+                bindingByKey.get(key).memberIndexes.push(index);
+            });
+
+            const corridors = new Map();
+            summaries.forEach((summary, summaryIndex) => {
+                if (!corridors.has(summary.corridorId)) {
+                    corridors.set(summary.corridorId, []);
+                }
+                corridors.get(summary.corridorId).push({
+                    summary,
+                    binding: bindings[summaryIndex],
+                });
+            });
+
+            for (const variants of corridors.values()) {
+                const card = element("div", { className: "corridor-card" });
+                const head = element("p", { className: "corridor-head" });
+                head.append(element("strong", {}, variants[0].summary.rangeText));
+                const list = element("ol", { className: "group-list" });
+                for (const { summary, binding } of variants) {
+                    const selected = binding.memberIndexes.length > 0
+                        && binding.memberIndexes.every((index) => selectedIndexes.has(index));
+                    const item = element("li");
+                    const button = element("button", {
+                        type: "button",
+                        className: `group-item${selected ? " selected" : ""}`,
+                    });
+                    button.append(
+                        element("p", {}, `${summary.directionLabel} · ${summary.scheduleText}`),
+                        element("p", { className: "hint" }, summary.countText),
+                    );
+                    button.addEventListener("click", () => onSelect(binding.firstIndex));
+                    item.append(button);
+                    list.append(item);
+                }
+                card.append(head, list);
+                container.append(card);
+            }
+            return summaries.length;
+        }
+
         function renderResults(container, validation, selectedIndexes, onSelect) {
             container.replaceChildren();
             if (validation.proposals.length === 0 && validation.errors.length === 0) {
@@ -1494,30 +2026,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             }
 
             if (validation.proposals.length > 0) {
-                container.append(element("h3", {}, `Valid proposals (${validation.proposals.length})`));
-                const list = element("ol");
-                validation.proposals.forEach((proposal, index) => {
-                    const eventText = proposal.eventId ? ` · MTE ${proposal.eventId}` : " · no event";
-                    const textValue = [
-                        `Segment ${proposal.segmentId}`,
-                        Pure.directionMap.label(proposal),
-                        `${proposal.startLocal} → ${proposal.endLocal} (local at closure)`,
-                        proposal.description,
-                    ].join(" · ") + eventText;
-                    const item = element("li");
-                    const button = element(
-                        "button",
-                        {
-                            type: "button",
-                            className: `proposal-button${selectedIndexes.has(index) ? " selected" : ""}`,
-                        },
-                        textValue,
-                    );
-                    button.addEventListener("click", () => onSelect(index));
-                    item.append(button);
-                    list.append(item);
-                });
-                container.append(list);
+                const summaries = Pure.schedule.summarize(validation.proposals);
+                const corridorCount = new Set(summaries.map((summary) => summary.corridorId)).size;
+                container.append(element("h3", {}, `Valid proposals (${corridorCount})`));
+                renderGroupList(container, validation.proposals, selectedIndexes, onSelect);
             }
 
             if (validation.errors.length > 0) {
@@ -1534,22 +2046,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 container.append(element("p", {}, "No valid proposal is selected."));
                 return;
             }
-            if (proposals.length > 1) {
-                container.append(element("p", {}, `${proposals.length} proposals selected.`));
-                return;
-            }
-            const proposal = proposals[0];
-            container.append(
-                element("h3", {}, `Segment ${proposal.segmentId} · Unreviewed`),
-                element("p", {}, `${Pure.directionMap.label(proposal)}. Arrows show each proposed travel direction.`),
-                element("p", {}, `${proposal.startLocal} → ${proposal.endLocal}, local time at the closure location.`),
-                element("p", {}, proposal.description),
-            );
+            renderGroupSummaries(container, Pure.schedule.summarize(proposals));
             if (missingOnMap) {
                 container.append(element(
                     "p",
                     { className: "rejected" },
-                    "This segment is no longer loaded, so its map overlay cannot be rendered.",
+                    "One or more selected segments are no longer loaded, so their map overlays cannot be rendered.",
                 ));
             }
         }
@@ -1740,8 +2242,38 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     ui.modelSelect.value,
                     key,
                 );
+                const scheduleResult = Pure.schedule.expand(
+                    attributes.startLocal,
+                    attributes.endLocal,
+                    attributes.recurrence ?? null,
+                );
+                if (scheduleResult.error) {
+                    addPanelMessage = scheduleResult.error;
+                    addProposeBusy = false;
+                    renderEditorToolbar();
+                    return;
+                }
+                const { windows } = scheduleResult;
+                const first = windows[0];
+                const last = windows[windows.length - 1];
+                const groupId = `add-${Date.now()}`;
+                const group = {
+                    id: groupId,
+                    corridorId: groupId,
+                    isException: false,
+                    roadName: null,
+                    fromCrossStreet: null,
+                    toCrossStreet: null,
+                    recurring: (attributes.recurrence ?? null) !== null,
+                    daysOfWeek: attributes.recurrence?.daysOfWeek ?? null,
+                    dailyStart: first.startLocal.slice(11),
+                    dailyEnd: first.endLocal.slice(11),
+                    firstDate: first.startLocal.slice(0, 10),
+                    lastDate: last.startLocal.slice(0, 10),
+                    crossesMidnight: first.endLocal.slice(0, 10) > first.startLocal.slice(0, 10),
+                };
                 const eventId = ui.eventSelect.value || null;
-                const newProposals = permittedIds.map((segmentId) => {
+                const newProposals = permittedIds.flatMap((segmentId) => {
                     allowedIdSet.add(segmentId);
                     const segment = sdk.DataModel.Segments.getById({ segmentId });
                     if (segment) {
@@ -1750,17 +2282,18 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                             toNodeId: segment.toNodeId,
                         });
                     }
-                    return {
+                    return windows.map((window) => ({
                         kind: "road",
                         segmentId,
                         direction: "BOTH",
                         isPermanent: attributes.isPermanent,
-                        startLocal: attributes.startLocal,
-                        endLocal: attributes.endLocal,
+                        startLocal: window.startLocal,
+                        endLocal: window.endLocal,
                         description: attributes.description,
                         eventId,
                         confidence: 1,
-                    };
+                        group,
+                    }));
                 });
                 const validation = Pure.proposalSchema.validate(newProposals, allowedIdSet);
                 const firstNewIndex = activeValidation.proposals.length;
@@ -1844,12 +2377,16 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             }
 
             const selectionCount = selectedProposalIndexes.size;
+            const selectedProposals = [...selectedProposalIndexes]
+                .map((index) => activeValidation.proposals[index])
+                .filter(Boolean);
+            const selectedSummaries = Pure.schedule.summarize(selectedProposals);
             toolbar.append(element(
                 "p",
                 { className: "selection-status", role: "status", "aria-live": "polite" },
                 selectionCount === 0
                     ? "0 selected"
-                    : `${selectionCount} proposal${selectionCount === 1 ? "" : "s"} selected`,
+                    : `${selectedSummaries.length} group${selectedSummaries.length === 1 ? "" : "s"} · ${selectionCount} closure${selectionCount === 1 ? "" : "s"} selected`,
             ));
             if (activeValidation.proposals.length === 0) {
                 toolbar.append(element("p", { className: "empty" }, "No proposals. Use Add closures or Exit editor."));
@@ -1869,18 +2406,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             toolbar.append(actions);
             renderLegend(toolbar);
 
-            if (selectionCount === 1) {
-                const index = [...selectedProposalIndexes][0];
-                const proposal = activeValidation.proposals[index];
-                if (proposal) {
-                    const detail = element("div", { className: "detail" });
-                    detail.append(
-                        element("p", {}, `Segment ${proposal.segmentId} · ${Pure.directionMap.label(proposal)}`),
-                        element("p", {}, `${proposal.startLocal} → ${proposal.endLocal}`),
-                        element("p", {}, proposal.description),
-                    );
-                    toolbar.append(detail);
-                }
+            if (activeValidation.proposals.length > 0) {
+                renderGroupList(
+                    toolbar,
+                    activeValidation.proposals,
+                    selectedProposalIndexes,
+                    selectProposal,
+                );
             }
         }
 
@@ -1961,27 +2493,70 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const selectedProposals = [...selectedProposalIndexes]
                 .map((index) => activeValidation.proposals[index])
                 .filter(Boolean);
-            const selectedProposal = selectedProposals.length === 1 ? selectedProposals[0] : null;
             renderMapReview(
                 ui.mapReview,
                 selectedProposals,
-                selectedProposal
-                    ? missingOverlaySegmentIds.has(selectedProposal.segmentId)
-                    : false,
+                selectedProposals.some((proposal) => (
+                    missingOverlaySegmentIds.has(proposal.segmentId)
+                )),
             );
             if (editorModeActive || addSubModeActive) renderEditorToolbar();
             updateSidebarProgress();
         }
 
+        function groupIndexesForProposal(index) {
+            const proposal = activeValidation.proposals[index];
+            if (!proposal) return [];
+            if (!proposal.group) return [index];
+            return activeValidation.proposals.flatMap((candidate, candidateIndex) => (
+                candidate.group?.id === proposal.group.id ? [candidateIndex] : []
+            ));
+        }
+
         function selectProposal(index) {
             if (!Number.isInteger(index) || !activeValidation.proposals[index]) return;
+            const groupIndexes = groupIndexesForProposal(index);
             if (shiftDown || ctrlDown) {
                 const nextSelection = new Set(selectedProposalIndexes);
-                if (nextSelection.has(index)) nextSelection.delete(index);
-                else nextSelection.add(index);
+                const allSelected = groupIndexes.every((groupIndex) => (
+                    nextSelection.has(groupIndex)
+                ));
+                for (const groupIndex of groupIndexes) {
+                    if (allSelected) nextSelection.delete(groupIndex);
+                    else nextSelection.add(groupIndex);
+                }
                 selectedProposalIndexes = nextSelection;
             } else {
-                selectedProposalIndexes = new Set([index]);
+                selectedProposalIndexes = new Set(groupIndexes);
+            }
+            refreshProposalReview();
+        }
+
+        // Map-click selection granularity:
+        //   plain click      -> replace selection with this single segment (that
+        //                       segment's closures in the clicked direction)
+        //   Ctrl/Cmd+click   -> toggle this single segment (multi-select segments)
+        //   Shift+click      -> replace with the entire proposal (whole group[s])
+        //   Ctrl+Shift+click -> toggle the entire proposal
+        function selectMapSegment(memberIndexes) {
+            if (!Array.isArray(memberIndexes)) return;
+            const segmentIndexes = memberIndexes.filter((index) => (
+                activeValidation.proposals[index]
+            ));
+            if (segmentIndexes.length === 0) return;
+            const targetIndexes = shiftDown
+                ? [...new Set(segmentIndexes.flatMap(groupIndexesForProposal))]
+                : segmentIndexes;
+            if (ctrlDown) {
+                const nextSelection = new Set(selectedProposalIndexes);
+                const allSelected = targetIndexes.every((index) => nextSelection.has(index));
+                for (const index of targetIndexes) {
+                    if (allSelected) nextSelection.delete(index);
+                    else nextSelection.add(index);
+                }
+                selectedProposalIndexes = nextSelection;
+            } else {
+                selectedProposalIndexes = new Set(targetIndexes);
             }
             refreshProposalReview();
         }
@@ -2037,7 +2612,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             refreshProposalReview();
         }
 
-        proposalSelectedHandler = selectProposal;
+        mapSegmentSelectedHandler = selectMapSegment;
         nodeSelectedHandler = toggleNodeClosure;
         ui.closureMapToggle.addEventListener("click", () => {
             if (!editorModeActive) enterEditorMode();
@@ -2137,7 +2712,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 };
                 activeValidation = validation;
                 selectedProposalIndexes = validation.proposals.length > 0
-                    ? new Set([0])
+                    ? new Set(groupIndexesForProposal(0))
                     : new Set();
                 refreshProposalReview();
                 if (validation.proposals.length > 0) enterEditorMode();
