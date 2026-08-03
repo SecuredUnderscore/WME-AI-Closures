@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME AI Closures
 // @namespace    secured/wme-ai-closures
-// @version      0.1.4
+// @version      0.2.0
 // @match        https://*.waze.com/*editor*
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -52,11 +52,12 @@ const Pure = (() => {
                 proposalErrors.push(`${idField} is not in the supplied segment allowlist`);
             }
 
-            ["isForward", "fromNodeClosed", "isPermanent"].forEach((field) => {
-                if (typeof raw[field] !== "boolean") {
-                    proposalErrors.push(`${field} must be a boolean`);
-                }
-            });
+            if (!["FORWARD", "REVERSE", "BOTH"].includes(raw.direction)) {
+                proposalErrors.push("direction must be FORWARD, REVERSE, or BOTH");
+            }
+            if (typeof raw.isPermanent !== "boolean") {
+                proposalErrors.push("isPermanent must be a boolean");
+            }
 
             let startDate = null;
             let endDate = null;
@@ -95,22 +96,52 @@ const Pure = (() => {
     }
 
     function directionLabel(proposal) {
-        if (proposal && proposal.bothDirections === true) {
-            return "Both directions";
-        }
-        return proposal && proposal.isForward === true ? "Forward direction" : "Reverse direction";
+        if (proposal?.direction === "BOTH") return "Both directions";
+        if (proposal?.direction === "FORWARD") return "Forward (A→B)";
+        return "Reverse (B→A)";
     }
 
-    function expandTwoWay(proposal) {
-        if (!proposal || proposal.bothDirections !== true) {
-            return [proposal];
+    function expandDirections(proposal) {
+        if (proposal?.direction === "BOTH") {
+            return [{ isForward: true }, { isForward: false }];
         }
-        const base = { ...proposal };
-        delete base.bothDirections;
-        return [
-            { ...base, isForward: true },
-            { ...base, isForward: false },
-        ];
+        if (proposal?.direction === "REVERSE") return [{ isForward: false }];
+        return [{ isForward: true }];
+    }
+
+    function nodeClosureModel(proposals, segmentIndex) {
+        const incidentSegmentIdsByNode = new Map();
+        if (!Array.isArray(proposals)) return [];
+
+        const getSegment = (segmentId) => {
+            if (segmentIndex instanceof Map) return segmentIndex.get(segmentId);
+            if (segmentIndex && typeof segmentIndex === "object") return segmentIndex[segmentId];
+            return undefined;
+        };
+        for (const proposal of proposals) {
+            if (!proposal || !Number.isFinite(proposal.segmentId)) continue;
+            const segment = getSegment(proposal.segmentId);
+            if (!segment) continue;
+            for (const nodeId of [segment.fromNodeId, segment.toNodeId]) {
+                if (!Number.isFinite(nodeId)) continue;
+                if (!incidentSegmentIdsByNode.has(nodeId)) {
+                    incidentSegmentIdsByNode.set(nodeId, new Set());
+                }
+                incidentSegmentIdsByNode.get(nodeId).add(proposal.segmentId);
+            }
+        }
+
+        return [...incidentSegmentIdsByNode.entries()]
+            .sort(([leftNodeId], [rightNodeId]) => leftNodeId - rightNodeId)
+            .map(([nodeId, incidentSegmentIds]) => {
+                const sortedSegmentIds = [...incidentSegmentIds].sort((left, right) => left - right);
+                return {
+                    nodeId,
+                    incidentSegmentIds: sortedSegmentIds,
+                    count: sortedSegmentIds.length,
+                    autoClosed: sortedSegmentIds.length >= 2,
+                };
+            });
     }
 
     const LOCAL_DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
@@ -545,34 +576,35 @@ const Pure = (() => {
             let unavailableDirectionSegmentId = null;
             for (const edge of path) {
                 const forwardAlongPath = edge.segment.fromNodeId === edge.fromNodeId;
-                let directions;
-                if (intent.direction === "BOTH") directions = [true, false];
-                else if (intent.direction === "FROM_TO") directions = [forwardAlongPath];
-                else directions = [!forwardAlongPath];
+                const forwardExists = Boolean(edge.segment.isAtoB || edge.segment.isTwoWay);
+                const reverseExists = Boolean(edge.segment.isBtoA || edge.segment.isTwoWay);
+                const alongPathDirection = forwardAlongPath ? "FORWARD" : "REVERSE";
+                const oppositeDirection = forwardAlongPath ? "REVERSE" : "FORWARD";
+                let direction;
+                if (intent.direction === "FROM_TO") direction = alongPathDirection;
+                else if (intent.direction === "TO_FROM") direction = oppositeDirection;
+                else if (forwardExists && reverseExists) direction = "BOTH";
+                else if (forwardExists) direction = "FORWARD";
+                else if (reverseExists) direction = "REVERSE";
+                else continue;
 
-                for (const isForward of directions) {
-                    const directionExists = isForward
-                        ? edge.segment.isAtoB || edge.segment.isTwoWay
-                        : edge.segment.isBtoA || edge.segment.isTwoWay;
-                    if (!directionExists) {
-                        if (intent.direction !== "BOTH") {
-                            unavailableDirectionSegmentId = edge.segment.id;
-                        }
-                        continue;
-                    }
-                    intentProposals.push({
-                        kind: "road",
-                        segmentId: edge.segment.id,
-                        isForward,
-                        fromNodeClosed: false,
-                        isPermanent: intent.isPermanent,
-                        startLocal: intent.startLocal,
-                        endLocal: intent.endLocal,
-                        description: intent.description,
-                        eventId: null,
-                        confidence: 1,
-                    });
+                const directionExists = direction === "BOTH"
+                    || (direction === "FORWARD" ? forwardExists : reverseExists);
+                if (!directionExists) {
+                    unavailableDirectionSegmentId = edge.segment.id;
+                    continue;
                 }
+                intentProposals.push({
+                    kind: "road",
+                    segmentId: edge.segment.id,
+                    direction,
+                    isPermanent: intent.isPermanent,
+                    startLocal: intent.startLocal,
+                    endLocal: intent.endLocal,
+                    description: intent.description,
+                    eventId: null,
+                    confidence: 1,
+                });
             }
             if (unavailableDirectionSegmentId !== null) {
                 errors.push(`${prefix}: requested travel direction is unavailable on segment ${unavailableDirectionSegmentId}; no part of this range was proposed.`);
@@ -586,10 +618,11 @@ const Pure = (() => {
 
     return Object.freeze({
         proposalSchema: Object.freeze({ validate: validateProposals }),
-        directionMap: Object.freeze({ label: directionLabel, expandTwoWay }),
+        directionMap: Object.freeze({ label: directionLabel, expandDirections }),
         wmeTime: Object.freeze({ parseLocalDateTime, formatLocalDateTime }),
         proposalMap: Object.freeze({ geometry: proposalGeometry }),
         corridor: Object.freeze({ normalizeRoadName, resolve: resolveCorridorIntents }),
+        nodes: Object.freeze({ model: nodeClosureModel }),
     });
 })();
 
@@ -600,7 +633,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
     // The real page window is `unsafeWindow` (see SDK docs → Troubleshooting).
     const pageWindow = (typeof unsafeWindow !== "undefined") ? unsafeWindow : window;
 
-    console.info(`${LOG} userscript loaded (v0.1.4). Waiting for WME SDK…`, {
+    console.info(`${LOG} userscript loaded (v0.2.0). Waiting for WME SDK…`, {
         hasUnsafeWindow: typeof unsafeWindow !== "undefined",
         hasSdkInitialized: typeof pageWindow.SDK_INITIALIZED !== "undefined",
         hasGetWmeSdk: typeof pageWindow.getWmeSdk,
@@ -634,6 +667,24 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         const STORAGE_KEY_MODEL = "wme-ai-closures.openai-model";
         const PROPOSAL_LAYER = "wme-ai-closures-proposals";
         const MODELS = new Set(["gpt-4.1-mini", "gpt-4.1-nano"]);
+        let editorModeActive = false;
+        let editingLockId = null;
+        let allowedIdSet = new Set();
+        let addSubModeActive = false;
+        let addSelectionSegmentIds = [];
+        let selectedProposalIndexes = new Set();
+        let proposalLayerVisible = false;
+        let missingOverlaySegmentIds = new Set();
+        let editorToolbar = null;
+        let addSelectionListenerInstalled = false;
+        let addInstruction = "";
+        let addPanelMessage = "";
+        let addProposeBusy = false;
+        let shiftDown = false;
+        let ctrlDown = false;
+        let proposalSegmentIndex = new Map();
+        const nodeClosedOverrides = new Map();
+        let currentNodeDescriptors = new Map();
         const MTE_CATEGORIES = [
             "CONCERT",
             "CONSTRUCTION",
@@ -670,8 +721,27 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures .map-review { border: 1px solid #d5d9df; border-radius: 4px; margin-top: 10px; padding: 8px; }
             .wme-ai-closures .map-review h3 { font-size: 14px; margin: 0 0 5px; }
             .wme-ai-closures .map-review p { margin: 4px 0; }
+            .wme-ai-closures .progress { background: #f5f7fa; border: 1px solid #d5d9df; border-radius: 5px; margin-bottom: 10px; padding: 7px 9px; }
+            .wme-ai-closures .progress p { margin: 2px 0; }
             .wme-ai-closures .interpretation { margin-top: 8px; }
             .wme-ai-closures .interpretation pre { background: #f5f6f7; max-height: 220px; overflow: auto; padding: 7px; white-space: pre-wrap; }
+            .waic-editor { background: #fff; border: 1px solid #c7ccd3; border-radius: 8px; box-shadow: 0 3px 14px #0004; box-sizing: border-box; color: #202124; font: 13px/1.4 sans-serif; left: 50%; max-width: 620px; min-width: 420px; padding: 11px 13px; position: absolute; top: 12px; transform: translateX(-50%); z-index: 1000; }
+            .waic-editor * { box-sizing: border-box; }
+            .waic-editor.fallback { position: fixed; top: 70px; z-index: 10000; }
+            .waic-editor .banner { font-weight: 700; margin: 0 0 5px; }
+            .waic-editor .selection-status, .waic-editor .empty, .waic-editor .instructions { margin: 5px 0; }
+            .waic-editor .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 7px 0; }
+            .waic-editor button { background: #1769e0; border: 0; border-radius: 4px; color: #fff; cursor: pointer; font: inherit; padding: 7px 10px; }
+            .waic-editor button.secondary { background: #5f6368; }
+            .waic-editor button.danger { background: #b3261e; }
+            .waic-editor button:disabled { cursor: default; opacity: .45; }
+            .waic-editor .legend { border-top: 1px solid #e0e3e7; color: #4b5056; display: flex; flex-wrap: wrap; font-size: 11px; gap: 5px 12px; margin-top: 8px; padding-top: 7px; }
+            .waic-editor .swatch { color: #d93025; font-size: 15px; font-weight: 700; }
+            .waic-editor .detail { background: #f5f7fa; border-radius: 4px; margin-top: 8px; padding: 7px; }
+            .waic-editor .detail p { margin: 2px 0; }
+            .waic-editor textarea { border: 1px solid #b8bdc4; border-radius: 4px; font: inherit; min-height: 72px; padding: 7px; resize: vertical; width: 100%; }
+            .waic-editor .warning { color: #8a4b00; margin: 5px 0; white-space: pre-wrap; }
+            .waic-editor .error { color: #a12622; margin: 5px 0; white-space: pre-wrap; }
         `;
 
         function element(tagName, attributes = {}, textValue = null) {
@@ -766,7 +836,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
         let proposalLayerInitialized = false;
         const featureProposalIndexes = new Map();
+        const featureNodeIds = new Map();
         let proposalSelectedHandler = () => {};
+        let nodeSelectedHandler = () => {};
 
         function ensureProposalLayer() {
             if (proposalLayerInitialized) return;
@@ -806,12 +878,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         },
                     },
                     {
-                        predicate: (properties) => properties.kind === "closed-cap",
+                        predicate: (properties) => properties.kind === "node-closed",
                         style: {
                             cursor: "pointer",
                             fill: true,
                             fillColor: "#d93025",
                             fillOpacity: 1,
+                            graphicName: "circle",
                             pointRadius: "${pointRadius}",
                             stroke: true,
                             strokeColor: "#ffffff",
@@ -819,12 +892,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         },
                     },
                     {
-                        predicate: (properties) => properties.kind === "open-cap",
+                        predicate: (properties) => properties.kind === "node-open",
                         style: {
                             cursor: "pointer",
                             fill: true,
                             fillColor: "#ffffff",
                             fillOpacity: 1,
+                            graphicName: "circle",
                             pointRadius: "${pointRadius}",
                             stroke: true,
                             strokeColor: "#d93025",
@@ -838,7 +912,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 eventName: "wme-layer-feature-clicked",
                 eventHandler: ({ featureId, layerName }) => {
                     if (layerName !== PROPOSAL_LAYER) return;
-                    const proposalIndex = featureProposalIndexes.get(String(featureId));
+                    const id = String(featureId);
+                    const nodeId = featureNodeIds.get(id);
+                    if (nodeId !== undefined) {
+                        nodeSelectedHandler(nodeId);
+                        return;
+                    }
+                    const proposalIndex = featureProposalIndexes.get(id);
                     if (proposalIndex !== undefined) proposalSelectedHandler(proposalIndex);
                 },
             });
@@ -846,10 +926,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             proposalLayerInitialized = true;
         }
 
-        function proposalFeatures(proposals, selectedIndex) {
+        function proposalFeatures(proposals, selectedIndexes) {
             const features = [];
             const missingSegmentIds = [];
+            const nodeCoordinates = new Map();
             featureProposalIndexes.clear();
+            featureNodeIds.clear();
             proposals.forEach((proposal, index) => {
                 let segment;
                 try {
@@ -861,22 +943,54 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     missingSegmentIds.push(proposal.segmentId);
                     return;
                 }
-                let geometry;
+                proposalSegmentIndex.set(proposal.segmentId, {
+                    fromNodeId: segment.fromNodeId,
+                    toNodeId: segment.toNodeId,
+                });
+                const coordinates = segment.geometry?.coordinates;
+                if (Array.isArray(coordinates) && coordinates.length > 0) {
+                    const fromCoordinate = coordinates[0];
+                    const toCoordinate = coordinates[coordinates.length - 1];
+                    if (Array.isArray(fromCoordinate)
+                        && fromCoordinate.length >= 2
+                        && Number.isFinite(fromCoordinate[0])
+                        && Number.isFinite(fromCoordinate[1])) {
+                        nodeCoordinates.set(segment.fromNodeId, [fromCoordinate[0], fromCoordinate[1]]);
+                    }
+                    if (Array.isArray(toCoordinate)
+                        && toCoordinate.length >= 2
+                        && Number.isFinite(toCoordinate[0])
+                        && Number.isFinite(toCoordinate[1])) {
+                        nodeCoordinates.set(segment.toNodeId, [toCoordinate[0], toCoordinate[1]]);
+                    }
+                }
+                let directionalGeometries;
                 try {
-                    geometry = Pure.proposalMap.geometry(segment.geometry, proposal.isForward);
+                    directionalGeometries = Pure.directionMap.expandDirections(proposal).map((unit) => ({
+                        ...unit,
+                        geometry: Pure.proposalMap.geometry(segment.geometry, unit.isForward),
+                    }));
                 } catch (_error) {
                     missingSegmentIds.push(proposal.segmentId);
                     return;
                 }
-                const selected = index === selectedIndex ? 1 : 0;
-                const definitions = [
-                    ["line", geometry.directedLine, {}],
-                    ["arrow", geometry.arrowPoint, { rotation: geometry.bearing }],
-                    ["closed-cap", geometry.closedPoint, {}],
-                    ["open-cap", geometry.openPoint, {}],
-                ];
-                for (const [kind, featureGeometry, extraProperties] of definitions) {
-                    const id = `proposal-${index}-${kind}`;
+                const selected = selectedIndexes.has(index) ? 1 : 0;
+                const definitions = [[
+                    "line",
+                    directionalGeometries[0].geometry.directedLine,
+                    {},
+                    "line",
+                ]];
+                for (const unit of directionalGeometries) {
+                    definitions.push([
+                        "arrow",
+                        unit.geometry.arrowPoint,
+                        { rotation: unit.geometry.bearing },
+                        unit.isForward ? "arrow-forward" : "arrow-reverse",
+                    ]);
+                }
+                for (const [kind, featureGeometry, extraProperties, idSuffix] of definitions) {
+                    const id = `proposal-${index}-${idSuffix}`;
                     featureProposalIndexes.set(id, index);
                     features.push({
                         id,
@@ -891,13 +1005,41 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     });
                 }
             });
-            return { features, missingSegmentIds };
+
+            const nodeModel = Pure.nodes.model(proposals, proposalSegmentIndex);
+            const activeNodeIds = new Set(nodeModel.map((descriptor) => descriptor.nodeId));
+            for (const nodeId of nodeClosedOverrides.keys()) {
+                if (!activeNodeIds.has(nodeId)) nodeClosedOverrides.delete(nodeId);
+            }
+            currentNodeDescriptors = new Map(nodeModel.map((descriptor) => (
+                [descriptor.nodeId, descriptor]
+            )));
+            for (const descriptor of nodeModel) {
+                const coordinate = nodeCoordinates.get(descriptor.nodeId);
+                if (!coordinate) continue;
+                const closed = nodeClosedOverrides.has(descriptor.nodeId)
+                    ? nodeClosedOverrides.get(descriptor.nodeId)
+                    : descriptor.autoClosed;
+                const id = `node-${descriptor.nodeId}`;
+                featureNodeIds.set(id, descriptor.nodeId);
+                features.push({
+                    id,
+                    type: "Feature",
+                    geometry: { type: "Point", coordinates: coordinate },
+                    properties: {
+                        kind: closed ? "node-closed" : "node-open",
+                        nodeId: descriptor.nodeId,
+                        selected: 0,
+                    },
+                });
+            }
+            return { features, missingSegmentIds, nodeModel };
         }
 
-        function renderProposalLayer(proposals, selectedIndex, visible) {
+        function renderProposalLayer(proposals, selectedIndexes, visible) {
             ensureProposalLayer();
             sdk.Map.removeAllFeaturesFromLayer({ layerName: PROPOSAL_LAYER });
-            const rendered = proposalFeatures(proposals, selectedIndex);
+            const rendered = proposalFeatures(proposals, selectedIndexes);
             if (rendered.features.length > 0) {
                 sdk.Map.addFeaturesToLayer({
                     layerName: PROPOSAL_LAYER,
@@ -914,6 +1056,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         function buildUi() {
             const root = element("section", { className: "wme-ai-closures" });
             root.append(element("h2", {}, "WME AI Closures"));
+            const progress = element("div", { className: "progress", "aria-live": "polite" });
+            const progressEvent = element("p", {}, "Step 1 · Event: None");
+            const progressClosures = element("p", {}, "Step 2 · Closures: 0 proposed · editor closed");
+            const progressSubmit = element("p", {}, "Step 3 · Submit: not staged yet");
+            progress.append(progressEvent, progressClosures, progressSubmit);
+            root.append(progress);
 
             const promptLabel = element("label", { for: "wme-ai-prompt" }, "Closure request");
             const prompt = element("textarea", {
@@ -938,6 +1086,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 try {
                     const latest = await loadClosureEvents();
                     fillEventOptions(eventSelect, latest);
+                    updateSidebarProgress();
                     eventStatus.textContent = latest.length > 0
                         ? `${latest.length} nearby event(s) loaded.`
                         : "No nearby events found.";
@@ -994,7 +1143,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const closureMapToggle = element(
                 "button",
                 { type: "button", className: "secondary" },
-                "Show Closure Map",
+                "Open proposal editor",
             );
             closureMapToggle.disabled = true;
             const mapReview = element("div", { className: "map-review", "aria-live": "polite" });
@@ -1024,6 +1173,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
             return {
                 root,
+                progressEvent,
+                progressClosures,
                 prompt,
                 eventSelect,
                 keyInput,
@@ -1042,7 +1193,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const segmentsApi = sdk.DataModel.Segments;
             const loadedSegments = segmentsApi.getAll();
             const segmentRecords = [];
-            const allowedIdSet = new Set();
+            const generationAllowedIdSet = new Set();
             const counts = { allowed: 0, blocked: 0, cantVerify: 0, total: 0 };
             for (const segment of loadedSegments) {
                 let aliases = [];
@@ -1062,7 +1213,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         segmentId: segment.id,
                     });
                     if (closable) {
-                        allowedIdSet.add(segment.id);
+                        generationAllowedIdSet.add(segment.id);
                         counts.allowed += 1;
                     } else {
                         counts.blocked += 1;
@@ -1084,7 +1235,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 });
             }
             segmentRecords.sort((a, b) => a.id - b.id);
-            return { segmentRecords, allowedIdSet, counts };
+            proposalSegmentIndex = new Map(segmentRecords.map((segment) => [
+                segment.id,
+                { fromNodeId: segment.fromNodeId, toNodeId: segment.toNodeId },
+            ]));
+            allowedIdSet = generationAllowedIdSet;
+            return { segmentRecords, allowedIdSet: generationAllowedIdSet, counts };
         }
 
         function intentJsonSchema() {
@@ -1218,6 +1374,104 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             });
         }
 
+        function callOpenAIAttributes(instruction, model, key) {
+            const now = new Date();
+            const today = [
+                String(now.getFullYear()).padStart(4, "0"),
+                String(now.getMonth() + 1).padStart(2, "0"),
+                String(now.getDate()).padStart(2, "0"),
+            ].join("-");
+            const systemPrompt = [
+                "The user has already selected the exact road segments for a closure.",
+                "Extract only the closure attributes; never choose, identify, or mention segments.",
+                "Return local wall-clock start and end times matching WME's closure form.",
+                `The user's current calendar date is ${today}; resolve relative dates against it.`,
+                "Return startLocal and endLocal in YYYY-MM-DD HH:mm format.",
+                "endLocal must be later than startLocal.",
+                "Set isPermanent to false unless the user explicitly describes a permanent closure.",
+                "Use a short description suitable for a WME road closure.",
+            ].join(" ");
+            const attributeSchema = {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                    startLocal: {
+                        type: "string",
+                        pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$",
+                    },
+                    endLocal: {
+                        type: "string",
+                        pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$",
+                    },
+                    isPermanent: { type: "boolean" },
+                    description: { type: "string" },
+                },
+                required: ["startLocal", "endLocal", "isPermanent", "description"],
+            };
+            const requestBody = {
+                model,
+                temperature: 0,
+                messages: [
+                    { role: "system", content: systemPrompt },
+                    { role: "user", content: `Closure details:\n${instruction}` },
+                ],
+                response_format: {
+                    type: "json_schema",
+                    json_schema: {
+                        name: "closure_attributes",
+                        strict: true,
+                        schema: attributeSchema,
+                    },
+                },
+            };
+
+            return new Promise((resolve, reject) => {
+                GM_xmlhttpRequest({
+                    method: "POST",
+                    url: "https://api.openai.com/v1/chat/completions",
+                    headers: {
+                        Authorization: `Bearer ${key}`,
+                        "Content-Type": "application/json",
+                    },
+                    data: JSON.stringify(requestBody),
+                    timeout: 60000,
+                    onload(response) {
+                        if (response.status < 200 || response.status >= 300) {
+                            let detail = response.responseText || "";
+                            try {
+                                const parsedError = JSON.parse(response.responseText);
+                                detail = parsedError?.error?.message || detail;
+                            } catch (_ignore) { /* keep raw text */ }
+                            console.error(`${LOG} OpenAI HTTP ${response.status} body:`, response.responseText);
+                            reject(new Error(`OpenAI request failed with HTTP ${response.status}: ${detail.slice(0, 500)}`));
+                            return;
+                        }
+                        try {
+                            const body = JSON.parse(response.responseText);
+                            const content = body.choices?.[0]?.message?.content;
+                            const parsed = JSON.parse(content);
+                            if (!parsed || typeof parsed !== "object"
+                                || typeof parsed.startLocal !== "string"
+                                || typeof parsed.endLocal !== "string"
+                                || typeof parsed.isPermanent !== "boolean"
+                                || typeof parsed.description !== "string") {
+                                throw new Error("The structured response did not contain closure attributes.");
+                            }
+                            resolve(parsed);
+                        } catch (error) {
+                            reject(new Error(`Could not read the structured OpenAI response: ${error.message}`));
+                        }
+                    },
+                    onerror() {
+                        reject(new Error("The OpenAI request failed before a response was received."));
+                    },
+                    ontimeout() {
+                        reject(new Error("The OpenAI request timed out."));
+                    },
+                });
+            });
+        }
+
         function renderInterpretation(container, parsedIntent, resolverErrors, resolverDiagnostics) {
             container.replaceChildren();
             const details = element("details");
@@ -1232,7 +1486,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             container.append(details);
         }
 
-        function renderResults(container, validation, selectedIndex, onSelect) {
+        function renderResults(container, validation, selectedIndexes, onSelect) {
             container.replaceChildren();
             if (validation.proposals.length === 0 && validation.errors.length === 0) {
                 container.append(element("p", {}, "The model returned no closure proposals."));
@@ -1255,7 +1509,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         "button",
                         {
                             type: "button",
-                            className: `proposal-button${index === selectedIndex ? " selected" : ""}`,
+                            className: `proposal-button${selectedIndexes.has(index) ? " selected" : ""}`,
                         },
                         textValue,
                     );
@@ -1274,15 +1528,20 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             }
         }
 
-        function renderMapReview(container, proposal, missingOnMap) {
+        function renderMapReview(container, proposals, missingOnMap) {
             container.replaceChildren();
-            if (!proposal) {
+            if (proposals.length === 0) {
                 container.append(element("p", {}, "No valid proposal is selected."));
                 return;
             }
+            if (proposals.length > 1) {
+                container.append(element("p", {}, `${proposals.length} proposals selected.`));
+                return;
+            }
+            const proposal = proposals[0];
             container.append(
                 element("h3", {}, `Segment ${proposal.segmentId} · Unreviewed`),
-                element("p", {}, `${Pure.directionMap.label(proposal)}. The solid red cap is the closed end; the hollow cap is the open end.`),
+                element("p", {}, `${Pure.directionMap.label(proposal)}. Arrows show each proposed travel direction.`),
                 element("p", {}, `${proposal.startLocal} → ${proposal.endLocal}, local time at the closure location.`),
                 element("p", {}, proposal.description),
             );
@@ -1297,58 +1556,508 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
         const ui = buildUi();
         let activeValidation = { ok: true, proposals: [], errors: [] };
-        let selectedProposalIndex = null;
-        let proposalLayerVisible = false;
-        let missingOverlaySegmentIds = new Set();
+
+        function updateSidebarProgress() {
+            const selectedOption = ui.eventSelect.options[ui.eventSelect.selectedIndex];
+            ui.progressEvent.textContent = `Step 1 · Event: ${selectedOption?.textContent || "None"}`;
+            ui.progressClosures.textContent = `Step 2 · Closures: ${activeValidation.proposals.length} proposed · editor ${editorModeActive ? "open" : "closed"}`;
+            ui.closureMapToggle.disabled = activeValidation.proposals.length === 0;
+            ui.closureMapToggle.textContent = editorModeActive
+                ? "Editor open (see map)"
+                : "Open proposal editor";
+        }
+
+        function setNativeLayerCheckbox(methodName, isChecked) {
+            try {
+                sdk.LayerSwitcher[methodName]({ isChecked });
+            } catch (error) {
+                console.warn(`${LOG} could not set native layer through ${methodName}:`, error);
+            }
+        }
+
+        function acquireEditingLock() {
+            if (editingLockId !== null) return;
+            try {
+                // MUST-VERIFY (Tampermonkey): lockEditing() must still permit map viewing; selection is only needed in Add, which releases the lock first.
+                // MUST-VERIFY (Tampermonkey): confirm lockEditing blocks segment modification.
+                editingLockId = sdk.Editing.lockEditing();
+            } catch (error) {
+                editingLockId = null;
+                console.error(`${LOG} could not lock WME editing for proposal review:`, error);
+            }
+        }
+
+        function releaseEditingLock() {
+            if (editingLockId === null) return;
+            const lockId = editingLockId;
+            try {
+                sdk.Editing.releaseEditingLock({ lockId });
+            } catch (error) {
+                console.error(`${LOG} could not release WME editing lock:`, error);
+            } finally {
+                editingLockId = null;
+            }
+        }
+
+        function clearWmeSelection() {
+            try {
+                sdk.Editing.clearSelection();
+            } catch (error) {
+                console.warn(`${LOG} could not clear WME selection:`, error);
+            }
+        }
+
+        function editorContainer() {
+            return document.querySelector(".olMap")
+                || document.getElementById("map")
+                || document.querySelector("#WazeMap")
+                || document.body;
+        }
+
+        function ensureEditorToolbar() {
+            if (editorToolbar?.isConnected) return editorToolbar;
+            const container = editorContainer();
+            editorToolbar = element("section", {
+                className: `waic-editor${container === document.body ? " fallback" : ""}`,
+                role: "region",
+                "aria-label": "Proposal Editor",
+            });
+            container.append(editorToolbar);
+            return editorToolbar;
+        }
+
+        function renderLegend(container) {
+            const legend = element("div", { className: "legend" });
+            legend.append(
+                element("span", {}, "Legend:"),
+                element("span", {}, "🔴 red line = closure"),
+                element("span", {}, "▲ arrow = travel direction"),
+                element("span", {}, "● solid = closed junction (click to toggle)"),
+                element("span", {}, "○ hollow = open junction (click to toggle)"),
+            );
+            container.append(legend);
+        }
+
+        function readAddSelection() {
+            try {
+                const selection = sdk.Editing.getSelection();
+                addSelectionSegmentIds = selection?.objectType === "segment"
+                    && Array.isArray(selection.ids)
+                    ? selection.ids.filter((id) => typeof id === "number" && Number.isFinite(id))
+                    : [];
+            } catch (error) {
+                addSelectionSegmentIds = [];
+                console.warn(`${LOG} could not read WME segment selection:`, error);
+            }
+            if (addSubModeActive) renderEditorToolbar();
+        }
+
+        function installAddSelectionListener() {
+            if (addSelectionListenerInstalled) return;
+            try {
+                sdk.Events.on({
+                    eventName: "wme-selection-changed",
+                    eventHandler: () => {
+                        if (addSubModeActive) readAddSelection();
+                    },
+                });
+                addSelectionListenerInstalled = true;
+            } catch (error) {
+                console.error(`${LOG} could not subscribe to WME selection changes:`, error);
+            }
+        }
+
+        function finishAddSubMode(reacquireLock = true) {
+            clearWmeSelection();
+            addSubModeActive = false;
+            addSelectionSegmentIds = [];
+            addInstruction = "";
+            addPanelMessage = "";
+            addProposeBusy = false;
+            if (reacquireLock) acquireEditingLock();
+            if (editorModeActive) renderEditorToolbar();
+        }
+
+        function beginAddSubMode() {
+            if (!editorModeActive || addSubModeActive) return;
+            releaseEditingLock();
+            addSubModeActive = true;
+            addSelectionSegmentIds = [];
+            addInstruction = "";
+            addPanelMessage = "";
+            installAddSelectionListener();
+            readAddSelection();
+        }
+
+        async function proposeAddedClosures() {
+            readAddSelection();
+            const instruction = addInstruction.trim();
+            const key = ui.keyInput.value.trim();
+            if (addSelectionSegmentIds.length === 0) {
+                addPanelMessage = "Select at least one road segment.";
+                renderEditorToolbar();
+                return;
+            }
+            if (!instruction) {
+                addPanelMessage = "Describe the closure before proposing it.";
+                renderEditorToolbar();
+                return;
+            }
+            if (!key) {
+                addPanelMessage = "Enter an OpenAI API key in the sidebar first.";
+                renderEditorToolbar();
+                return;
+            }
+
+            const permittedIds = [];
+            const droppedIds = [];
+            for (const segmentId of addSelectionSegmentIds) {
+                try {
+                    const permitted = sdk.DataModel.Segments.hasPermissions({
+                        permission: "EDIT_CLOSURES",
+                        segmentId,
+                    });
+                    if (permitted) permittedIds.push(segmentId);
+                    else droppedIds.push(segmentId);
+                } catch (_error) {
+                    droppedIds.push(segmentId);
+                }
+            }
+            if (permittedIds.length === 0) {
+                addPanelMessage = `No selected segments have EDIT_CLOSURES permission.${droppedIds.length > 0 ? ` Dropped: ${droppedIds.join(", ")}.` : ""}`;
+                renderEditorToolbar();
+                return;
+            }
+
+            addProposeBusy = true;
+            addPanelMessage = droppedIds.length > 0
+                ? `Warning: dropped ${droppedIds.length} segment(s) without EDIT_CLOSURES permission: ${droppedIds.join(", ")}.`
+                : "Extracting closure attributes…";
+            renderEditorToolbar();
+            try {
+                const attributes = await callOpenAIAttributes(
+                    instruction,
+                    ui.modelSelect.value,
+                    key,
+                );
+                const eventId = ui.eventSelect.value || null;
+                const newProposals = permittedIds.map((segmentId) => {
+                    allowedIdSet.add(segmentId);
+                    const segment = sdk.DataModel.Segments.getById({ segmentId });
+                    if (segment) {
+                        proposalSegmentIndex.set(segmentId, {
+                            fromNodeId: segment.fromNodeId,
+                            toNodeId: segment.toNodeId,
+                        });
+                    }
+                    return {
+                        kind: "road",
+                        segmentId,
+                        direction: "BOTH",
+                        isPermanent: attributes.isPermanent,
+                        startLocal: attributes.startLocal,
+                        endLocal: attributes.endLocal,
+                        description: attributes.description,
+                        eventId,
+                        confidence: 1,
+                    };
+                });
+                const validation = Pure.proposalSchema.validate(newProposals, allowedIdSet);
+                const firstNewIndex = activeValidation.proposals.length;
+                activeValidation = {
+                    ok: activeValidation.ok && validation.ok,
+                    proposals: [...activeValidation.proposals, ...validation.proposals],
+                    errors: [...activeValidation.errors, ...validation.errors],
+                };
+                if (validation.proposals.length === 0) {
+                    addPanelMessage = validation.errors.join("\n") || "No valid proposals were added.";
+                    addProposeBusy = false;
+                    refreshProposalReview();
+                    return;
+                }
+                selectedProposalIndexes = new Set(validation.proposals.map((_, index) => (
+                    firstNewIndex + index
+                )));
+                const warningText = [
+                    droppedIds.length > 0
+                        ? `Dropped ${droppedIds.length} segment(s) without EDIT_CLOSURES permission.`
+                        : "",
+                    validation.errors.length > 0
+                        ? `${validation.errors.length} selected segment(s) failed proposal validation.`
+                        : "",
+                ].filter(Boolean).join(" ");
+                finishAddSubMode(true);
+                refreshProposalReview();
+                ui.status.textContent = `Added ${validation.proposals.length} closure proposal(s).${warningText ? ` ${warningText}` : ""}`;
+            } catch (error) {
+                addProposeBusy = false;
+                addPanelMessage = error instanceof Error ? error.message : "Could not propose closures.";
+                renderEditorToolbar();
+            }
+        }
+
+        function renderEditorToolbar() {
+            if (!editorModeActive && !addSubModeActive && !proposalLayerVisible) return;
+            const toolbar = ensureEditorToolbar();
+            toolbar.replaceChildren();
+            toolbar.append(element(
+                "p",
+                { className: "banner" },
+                `Proposal Editor — reviewing ${activeValidation.proposals.length} closure proposals. Real segments are read-only.`,
+            ));
+
+            if (addSubModeActive) {
+                toolbar.append(element(
+                    "p",
+                    { className: "instructions" },
+                    "Select one or more road segments on the map, then describe the closure (times, direction, reason).",
+                ));
+                toolbar.append(element(
+                    "p",
+                    { className: "selection-status", role: "status", "aria-live": "polite" },
+                    `${addSelectionSegmentIds.length} WME segment${addSelectionSegmentIds.length === 1 ? "" : "s"} selected`,
+                ));
+                const instruction = element("textarea", {
+                    placeholder: "Closed tomorrow 09:00–12:00 for a parade…",
+                    "aria-label": "Closure description",
+                });
+                instruction.value = addInstruction;
+                instruction.disabled = addProposeBusy;
+                instruction.addEventListener("input", () => { addInstruction = instruction.value; });
+                const actions = element("div", { className: "actions" });
+                const propose = element("button", { type: "button" }, addProposeBusy ? "Proposing…" : "Propose");
+                propose.disabled = addProposeBusy;
+                propose.addEventListener("click", () => { void proposeAddedClosures(); });
+                const cancel = element("button", { type: "button", className: "secondary" }, "Cancel");
+                cancel.disabled = addProposeBusy;
+                cancel.addEventListener("click", () => finishAddSubMode(true));
+                actions.append(propose, cancel);
+                toolbar.append(instruction, actions);
+                if (addPanelMessage) {
+                    toolbar.append(element(
+                        "p",
+                        { className: addPanelMessage.startsWith("Warning:") ? "warning" : "error" },
+                        addPanelMessage,
+                    ));
+                }
+                return;
+            }
+
+            const selectionCount = selectedProposalIndexes.size;
+            toolbar.append(element(
+                "p",
+                { className: "selection-status", role: "status", "aria-live": "polite" },
+                selectionCount === 0
+                    ? "0 selected"
+                    : `${selectionCount} proposal${selectionCount === 1 ? "" : "s"} selected`,
+            ));
+            if (activeValidation.proposals.length === 0) {
+                toolbar.append(element("p", { className: "empty" }, "No proposals. Use Add closures or Exit editor."));
+            }
+            const actions = element("div", { className: "actions" });
+            const add = element("button", { type: "button" }, "Add closures");
+            add.addEventListener("click", beginAddSubMode);
+            const switchDirection = element("button", { type: "button", className: "secondary" }, "Switch direction");
+            switchDirection.disabled = selectionCount === 0;
+            switchDirection.addEventListener("click", switchSelectedDirections);
+            const remove = element("button", { type: "button", className: "danger" }, "Remove");
+            remove.disabled = selectionCount === 0;
+            remove.addEventListener("click", removeSelectedProposals);
+            const exit = element("button", { type: "button", className: "secondary" }, "Exit editor");
+            exit.addEventListener("click", exitEditorMode);
+            actions.append(add, switchDirection, remove, exit);
+            toolbar.append(actions);
+            renderLegend(toolbar);
+
+            if (selectionCount === 1) {
+                const index = [...selectedProposalIndexes][0];
+                const proposal = activeValidation.proposals[index];
+                if (proposal) {
+                    const detail = element("div", { className: "detail" });
+                    detail.append(
+                        element("p", {}, `Segment ${proposal.segmentId} · ${Pure.directionMap.label(proposal)}`),
+                        element("p", {}, `${proposal.startLocal} → ${proposal.endLocal}`),
+                        element("p", {}, proposal.description),
+                    );
+                    toolbar.append(detail);
+                }
+            }
+        }
+
+        function enterEditorMode() {
+            if (editorModeActive) {
+                renderEditorToolbar();
+                return;
+            }
+            setNativeLayerCheckbox("setRoadsLayerCheckboxChecked", true);
+            [
+                "setPlacesLayerCheckboxChecked",
+                "setPathsLayerCheckboxChecked",
+                "setJunctionBoxesLayerCheckboxChecked",
+                "setClosuresLayerCheckboxChecked",
+                "setHazardsLayerCheckboxChecked",
+            ].forEach((methodName) => setNativeLayerCheckbox(methodName, false));
+            acquireEditingLock();
+            proposalLayerVisible = true;
+            refreshProposalReview();
+            renderEditorToolbar();
+            editorModeActive = true;
+            updateSidebarProgress();
+            console.info(`${LOG} proposal editor opened.`);
+        }
+
+        function exitEditorMode() {
+            if (addSubModeActive) finishAddSubMode(false);
+            releaseEditingLock();
+            // KNOWN LIMITATION: no SDK getter for native layer states; restoring to WME default (on).
+            [
+                "setPlacesLayerCheckboxChecked",
+                "setPathsLayerCheckboxChecked",
+                "setJunctionBoxesLayerCheckboxChecked",
+                "setClosuresLayerCheckboxChecked",
+                "setHazardsLayerCheckboxChecked",
+            ].forEach((methodName) => setNativeLayerCheckbox(methodName, true));
+            proposalLayerVisible = false;
+            try {
+                ensureProposalLayer();
+                sdk.Map.setLayerVisibility({ layerName: PROPOSAL_LAYER, visibility: false });
+            } catch (error) {
+                console.warn(`${LOG} could not hide proposal layer:`, error);
+            }
+            if (editorToolbar) editorToolbar.remove();
+            editorToolbar = null;
+            clearWmeSelection();
+            editorModeActive = false;
+            refreshProposalReview();
+            console.info(`${LOG} proposal editor closed.`);
+        }
 
         function refreshProposalReview() {
+            selectedProposalIndexes = new Set([...selectedProposalIndexes].filter((index) => (
+                Number.isInteger(index) && Boolean(activeValidation.proposals[index])
+            )));
             renderResults(
                 ui.results,
                 activeValidation,
-                selectedProposalIndex,
+                selectedProposalIndexes,
                 selectProposal,
             );
             try {
                 const rendered = renderProposalLayer(
                     activeValidation.proposals,
-                    selectedProposalIndex,
+                    selectedProposalIndexes,
                     proposalLayerVisible,
                 );
                 missingOverlaySegmentIds = new Set(rendered.missingSegmentIds);
             } catch (error) {
                 proposalLayerVisible = false;
-                ui.closureMapToggle.disabled = true;
                 ui.mapReview.replaceChildren(element(
                     "p",
                     { className: "rejected" },
                     `Closure Map could not render: ${error.message}`,
                 ));
                 console.error(`${LOG} Closure Map render failed:`, error);
-                return;
             }
-            const selectedProposal = selectedProposalIndex === null
-                ? null
-                : activeValidation.proposals[selectedProposalIndex];
+            const selectedProposals = [...selectedProposalIndexes]
+                .map((index) => activeValidation.proposals[index])
+                .filter(Boolean);
+            const selectedProposal = selectedProposals.length === 1 ? selectedProposals[0] : null;
             renderMapReview(
                 ui.mapReview,
-                selectedProposal,
-                selectedProposal ? missingOverlaySegmentIds.has(selectedProposal.segmentId) : false,
+                selectedProposals,
+                selectedProposal
+                    ? missingOverlaySegmentIds.has(selectedProposal.segmentId)
+                    : false,
             );
-            ui.closureMapToggle.textContent = proposalLayerVisible
-                ? "Hide Closure Map"
-                : "Show Closure Map";
+            if (editorModeActive || addSubModeActive) renderEditorToolbar();
+            updateSidebarProgress();
         }
 
         function selectProposal(index) {
             if (!Number.isInteger(index) || !activeValidation.proposals[index]) return;
-            selectedProposalIndex = index;
+            if (shiftDown || ctrlDown) {
+                const nextSelection = new Set(selectedProposalIndexes);
+                if (nextSelection.has(index)) nextSelection.delete(index);
+                else nextSelection.add(index);
+                selectedProposalIndexes = nextSelection;
+            } else {
+                selectedProposalIndexes = new Set([index]);
+            }
+            refreshProposalReview();
+        }
+
+        function switchSelectedDirections() {
+            for (const index of selectedProposalIndexes) {
+                const proposal = activeValidation.proposals[index];
+                if (!proposal) continue;
+                try {
+                    const segment = sdk.DataModel.Segments.getById({ segmentId: proposal.segmentId });
+                    if (!segment) continue;
+                    const forwardOk = Boolean(segment.isAtoB || segment.isTwoWay);
+                    const reverseOk = Boolean(segment.isBtoA || segment.isTwoWay);
+                    const states = [
+                        { direction: "FORWARD", supported: forwardOk },
+                        { direction: "REVERSE", supported: reverseOk },
+                        { direction: "BOTH", supported: forwardOk && reverseOk },
+                    ];
+                    const currentIndex = states.findIndex((state) => (
+                        state.direction === proposal.direction
+                    ));
+                    const nextState = [1, 2, 3]
+                        .map((offset) => states[((currentIndex < 0 ? -1 : currentIndex) + offset) % states.length])
+                        .find((state) => state.supported);
+                    if (!nextState) continue;
+                    proposal.direction = nextState.direction;
+                } catch (error) {
+                    console.warn(`${LOG} could not switch direction for segment ${proposal.segmentId}:`, error);
+                }
+            }
+            refreshProposalReview();
+        }
+
+        function toggleNodeClosure(nodeId) {
+            const descriptor = currentNodeDescriptors.get(nodeId);
+            if (!descriptor) return;
+            const currentEffective = nodeClosedOverrides.has(nodeId)
+                ? nodeClosedOverrides.get(nodeId)
+                : descriptor.autoClosed;
+            nodeClosedOverrides.set(nodeId, !currentEffective);
+            refreshProposalReview();
+        }
+
+        function removeSelectedProposals() {
+            if (selectedProposalIndexes.size === 0) return;
+            activeValidation = {
+                ...activeValidation,
+                proposals: activeValidation.proposals.filter((_, index) => (
+                    !selectedProposalIndexes.has(index)
+                )),
+            };
+            selectedProposalIndexes = new Set();
             refreshProposalReview();
         }
 
         proposalSelectedHandler = selectProposal;
+        nodeSelectedHandler = toggleNodeClosure;
         ui.closureMapToggle.addEventListener("click", () => {
-            proposalLayerVisible = !proposalLayerVisible;
-            refreshProposalReview();
+            if (!editorModeActive) enterEditorMode();
+        });
+        ui.eventSelect.addEventListener("change", updateSidebarProgress);
+        document.addEventListener("keydown", (event) => {
+            shiftDown = event.shiftKey;
+            ctrlDown = event.ctrlKey || event.metaKey;
+            if (event.key === "Escape" && editorModeActive) {
+                selectedProposalIndexes = new Set();
+                refreshProposalReview();
+            }
+        });
+        document.addEventListener("keyup", (event) => {
+            shiftDown = event.shiftKey;
+            ctrlDown = event.ctrlKey || event.metaKey;
+        });
+        window.addEventListener("blur", () => {
+            shiftDown = false;
+            ctrlDown = false;
         });
 
         ui.generate.addEventListener("click", async () => {
@@ -1427,10 +2136,11 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     ],
                 };
                 activeValidation = validation;
-                selectedProposalIndex = validation.proposals.length > 0 ? 0 : null;
-                proposalLayerVisible = validation.proposals.length > 0;
-                ui.closureMapToggle.disabled = validation.proposals.length === 0;
+                selectedProposalIndexes = validation.proposals.length > 0
+                    ? new Set([0])
+                    : new Set();
                 refreshProposalReview();
+                if (validation.proposals.length > 0) enterEditorMode();
                 ui.status.textContent = validation.ok
                     ? `Resolved ${validation.proposals.length} directional closure proposal(s) through the loaded road graph. Nothing has been changed on the map.`
                     : "Some road ranges could not be resolved safely. Review the map and warnings; nothing has been changed.";
@@ -1455,6 +2165,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             floating.append(ui.root);
             document.body.append(floating);
         }
+        updateSidebarProgress();
         void ui.refreshEvents();
     })().catch((error) => {
         const message = error instanceof Error ? error.message : "Unknown initialization error";

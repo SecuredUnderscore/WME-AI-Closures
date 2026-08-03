@@ -8,8 +8,7 @@ function validRoadProposal(overrides = {}) {
     return {
         kind: "road",
         segmentId: 123,
-        isForward: true,
-        fromNodeClosed: false,
+        direction: "FORWARD",
         isPermanent: false,
         startLocal: "2026-08-01 13:00",
         endLocal: "2026-08-01 15:00",
@@ -103,6 +102,21 @@ test("proposal schema rejects ids outside the allowlist", () => {
     assert.match(result.errors.join("\n"), /allowlist/i);
 });
 
+test("proposal schema accepts every supported direction and rejects an invalid direction", () => {
+    for (const direction of ["FORWARD", "REVERSE", "BOTH"]) {
+        const result = Pure.proposalSchema.validate([
+            validRoadProposal({ direction }),
+        ], new Set([123]));
+        assert.equal(result.ok, true, direction);
+    }
+
+    const invalid = Pure.proposalSchema.validate([
+        validRoadProposal({ direction: "SIDEWAYS" }),
+    ], new Set([123]));
+    assert.equal(invalid.ok, false);
+    assert.match(invalid.errors.join("\n"), /direction must be FORWARD, REVERSE, or BOTH/i);
+});
+
 test("proposal schema rejects turn proposals in v1", () => {
     const proposal = validRoadProposal({ kind: "turn", turnId: "turn-1" });
     delete proposal.segmentId;
@@ -121,16 +135,54 @@ test("proposal schema rejects endLocal at or before startLocal", () => {
     assert.match(result.errors.join("\n"), /later than startLocal/i);
 });
 
-test("expandTwoWay creates opposite-direction proposals", () => {
-    const expanded = Pure.directionMap.expandTwoWay({
-        ...validRoadProposal(),
-        bothDirections: true,
-    });
+test("expandDirections creates the directional units for each proposal direction", () => {
+    assert.deepEqual(
+        Pure.directionMap.expandDirections(validRoadProposal({ direction: "BOTH" })),
+        [{ isForward: true }, { isForward: false }],
+    );
+    assert.deepEqual(
+        Pure.directionMap.expandDirections(validRoadProposal({ direction: "FORWARD" })),
+        [{ isForward: true }],
+    );
+    assert.deepEqual(
+        Pure.directionMap.expandDirections(validRoadProposal({ direction: "REVERSE" })),
+        [{ isForward: false }],
+    );
+});
 
-    assert.equal(expanded.length, 2);
-    assert.deepEqual(expanded.map((proposal) => proposal.isForward), [true, false]);
-    assert.equal("bothDirections" in expanded[0], false);
-    assert.equal("bothDirections" in expanded[1], false);
+test("corridor resolution emits one BOTH proposal per path segment", () => {
+    const graph = [
+        segment(900, 1, 2, ["Main St"], [[-123.002, 49], [-123.001, 49]]),
+        segment(901, 2, 3, ["Main St"], [[-123.001, 49], [-123, 49]]),
+        segment(910, 1, 10, ["First Ave"], [[-123.002, 49], [-123.002, 49.001]]),
+        segment(911, 3, 11, ["Third Ave"], [[-123, 49], [-123, 49.001]]),
+    ];
+    const result = Pure.corridor.resolve([
+        { ...roadRangeIntent(), direction: "BOTH" },
+    ], graph);
+
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.proposals.length, 2);
+    assert.deepEqual(result.proposals.map((proposal) => proposal.segmentId), [900, 901]);
+    assert.ok(result.proposals.every((proposal) => proposal.direction === "BOTH"));
+});
+
+test("node closure model counts distinct proposed incident segments", () => {
+    const segmentIndex = new Map([
+        [1, { fromNodeId: 10, toNodeId: 20 }],
+        [2, { fromNodeId: 20, toNodeId: 30 }],
+    ]);
+    const proposals = [
+        validRoadProposal({ segmentId: 1, direction: "BOTH" }),
+        validRoadProposal({ segmentId: 2, direction: "FORWARD" }),
+        validRoadProposal({ segmentId: 2, direction: "REVERSE" }),
+    ];
+
+    assert.deepEqual(Pure.nodes.model(proposals, segmentIndex), [
+        { nodeId: 10, incidentSegmentIds: [1], count: 1, autoClosed: false },
+        { nodeId: 20, incidentSegmentIds: [1, 2], count: 2, autoClosed: true },
+        { nodeId: 30, incidentSegmentIds: [2], count: 1, autoClosed: false },
+    ]);
 });
 
 test("corridor resolution prefers the multi-segment path nearest the map center", () => {

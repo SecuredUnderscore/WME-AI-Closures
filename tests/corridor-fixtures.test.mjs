@@ -12,22 +12,12 @@ const fixturePaths = readdirSync(fixtureDirectory)
     .sort()
     .map((name) => path.join(fixtureDirectory, name));
 
-if (fixturePaths.length === 0) {
-    console.log("no fixtures yet");
-    test("corridor fixtures", { skip: "no fixtures yet" }, () => {});
-}
-
 for (const fixturePath of fixturePaths) {
     const fixtureName = path.basename(fixturePath);
     const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
-    if (!Array.isArray(fixture.intents) || fixture.intents.length === 0) {
-        test(`corridor fixture: ${fixtureName}`, { skip: "fixture has no intents" }, () => {});
-        continue;
-    }
-
     test(`corridor fixture: ${fixtureName}`, () => {
         const result = Pure.corridor.resolve(
-            fixture.intents,
+            Array.isArray(fixture.intents) ? fixture.intents : [],
             fixture.segmentRecords,
             { mapCenter: fixture.mapCenter },
         );
@@ -37,5 +27,11 @@ for (const fixturePath of fixturePaths) {
         ].join("\n");
 
         assert.deepEqual(result.errors, [], failureDetails);
+        for (const proposal of result.proposals) {
+            assert.ok(["FORWARD", "REVERSE", "BOTH"].includes(proposal.direction));
+            assert.equal("isForward" in proposal, false);
+            assert.equal("bothDirections" in proposal, false);
+            assert.equal("fromNodeClosed" in proposal, false);
+        }
     });
 }
