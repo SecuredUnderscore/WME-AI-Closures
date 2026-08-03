@@ -30,7 +30,12 @@ Hard constraints found so far:
   **no SDK method to create an MTE.** Any "create MTE" feature must either (a) use an
   existing MTE, (b) skip the MTE entirely (closures with `trafficEventId: null`), or
   (c) go outside the SDK (internal `W`/`require` backdoor — unverified, higher risk).
-- Closure dates are **Unix ms timestamps** (`number`), not ISO strings.
+- `RoadClosures.addClosure()` accepts dates as millisecond numbers, but the SDK
+  formats them with `moment.utc(ms)` into WME's timezone-free local closure string.
+  Treat the number as a **wall-clock field carrier**, not an absolute instant:
+  parse strict `YYYY-MM-DD HH:mm` components and encode them with `Date.UTC(...)`.
+  Do not use browser-local `new Date(string)` parsing or an IANA timezone API for
+  normal WME closure-form semantics.
 - Road closures take `trafficEventId`; turn closures take `majorTrafficEventId`.
 - `Editing.save()` returns a `Promise<void>` and throws if saving is disabled or in
   SUGGESTING mode. Check save mode before submitting.

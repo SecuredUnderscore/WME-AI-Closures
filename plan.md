@@ -71,15 +71,18 @@ Bootstrap:  await window.SDK_INITIALIZED → sdk = getWmeSdk({scriptId, scriptNa
         │     • Closure Map toggle
         │
         ├── AI layer ──────────────────────────────────────────────
-        │     • buildContext(): gather nearby segments/turns for the prompt area
-        │         (Segments.getAll filtered to viewport, getConnectedSegments,
-        │          Turns.getTurnsFromSegment; names via Segments.getAddress)
-        │     • callOpenAI(prompt, context) → structured ClosureProposal[]
-        │         (OpenAI structured outputs / function-calling, strict JSON schema)
+        │     • callOpenAI(prompt) → structured RoadRangeIntent[]
+        │         (road + two cross streets + direction + local time; never segment ids)
+        │     • buildContext(): gather loaded segment graph, aliases, endpoints,
+        │         direction flags, lengths, and EDIT_CLOSURES permissions
+        │     • deterministic resolver: exact normalized road/intersection matching +
+        │         map-center-anchored connected corridor path; refuse nearby ambiguity
+        │         or partial scope
         │
         ├── Proposal model ────────────────────────────────────────
         │     ClosureProposal = { kind: 'road'|'turn', segmentId|turnId,
-        │        isForward, fromNodeClosed, isPermanent, startDate, endDate,
+        │        isForward, fromNodeClosed, isPermanent, startLocal, endLocal,
+        │        startDate, endDate (derived WME wall-clock ms carriers),
         │        description, eventMode, confidence }
         │
         ├── Closure Map mode ──────────────────────────────────────
@@ -128,8 +131,10 @@ The AI proposes; these guardrails make the human review real, not a rubber-stamp
   `Segments.hasPermissions({permission: "EDIT_CLOSURES", segmentId})`. Segments the
   user can't close are shown as blocked with a reason, never silently applied.
 - **Deterministic geometry.** "Between X and Y" resolves via named-endpoint snapping +
-  `getConnectedSegments` path-finding, not by trusting the model with raw coordinates.
-  The AI selects intent; code selects segments.
+  path-finding anchored to the current map center, not by trusting the model with raw
+  coordinates. This disambiguates repeated road/cross-street names in a large loaded
+  area; similarly plausible nearby paths are refused. The AI selects intent; code
+  selects segments.
 - **No bulk approve on semantics.** Direction (`isForward`) and node-closed
   (`fromNodeClosed`) require explicit per-closure confirmation — the two fields the
   plan itself flags as "easy to get backwards."
@@ -159,16 +164,18 @@ The AI proposes; these guardrails make the human review real, not a rubber-stamp
 - **Structured outputs**: use OpenAI JSON-schema/function-calling so the model
   returns a validated `ClosureProposal[]`, never free text. Reject/repair on schema
   violation.
-- **Grounding**: the model only chooses among real segment/turn ids we hand it. It
-  never invents ids; unknown references come back as `needsClarification`.
+- **Grounding**: the model has no segment-id authority. It parses named road ranges
+  and local times only. Deterministic code resolves each range through loaded segment
+  topology between two named cross streets, checks permissions, and refuses missing,
+  disconnected, similarly-short, or incomplete paths.
 - **Re-prompt**: selecting a proposal and asking for a fix sends that proposal plus
   the whole event's proposals as context, so edits stay consistent.
 - **Key handling**: user-supplied key; persisted via `GM_setValue` only with explicit
   consent + a "your userscript manager stores this accessibly" warning (plaintext at
   rest is unavoidable; local encryption is theater). Requests via `GM_xmlhttpRequest`
   to bypass page CSP. Never logged, never in the audit record, never committed.
-  Context sent to the model is an isolated JSON `{id,name}` array (injection defense —
-  see Eng finding 5); every returned id is re-validated against the allowlist.
+  Map data is not sent to the model. Every deterministic result is re-validated against
+  the loaded segment allowlist immediately before review and again before apply.
 
 ## Out of scope (v1)
 
@@ -187,9 +194,10 @@ The AI proposes; these guardrails make the human review real, not a rubber-stamp
 
 - SaveMode not EDITING → `save()` throws; must detect and message the user.
 - Segment ids change/disappear between AI call and apply (map edited/reloaded).
-- Timezone: closure ms are absolute UTC instants; user means wall-clock at the closure
-  LOCATION. SDK has no tz field → explicit IANA zone per workflow (see Eng finding 2).
-  Browser-`Date` parsing is a safety bug. DST gaps/folds handled explicitly.
+- Closure time semantics: WME stores local wall-clock strings for the closure
+  location. Although the SDK accepts millisecond numbers, it formats them through
+  `moment.utc(ms)`; encode strict local components with `Date.UTC(...)`. Do not parse
+  local strings through browser `Date`, and do not convert them to absolute instants.
 - Two-way closure = two directional closures; node-closed semantics depend on
   isForward. Easy to get backwards.
 - Turn closures need a valid `turnId` from `Turns.*`; invalid turn → InvalidStateError.
@@ -198,7 +206,8 @@ The AI proposes; these guardrails make the human review real, not a rubber-stamp
 
 ## Test plan (seed)
 
-- Unit: prompt→proposal schema validation; ms-timestamp/timezone conversion;
+- Unit: prompt→proposal schema validation; strict local-time parsing and WME
+  millisecond encoding;
   two-way/node-closed direction mapping.
 - Integration (manual in WME): None mode single road closure; Attach-MTE mode;
   turn closure; re-prompt extend; submit in EDITING vs SUGGESTING; failure→undo.
@@ -394,17 +403,19 @@ If addClosure commits immediately, rollback is impossible → disable batch appl
 Note: a two-way closure = two `addClosure` calls = two undo entries; the count math
 must account for that.
 
-### 2. CRITICAL — Timezone impossible as designed (auto-applied)
-`addClosure` ms are absolute UTC instants; "in the timezone of location" is display
-only. The SDK has **no timezone field** (only `getAddress` country/state). Browser-tz
-`Date` parsing offsets cross-tz closures by hours — a safety bug.
-Fix: **explicit IANA zone per workflow**, shown beside every time and echoed back with
-the resolved UTC instant for confirmation ("Sat 9:00 AM America/New_York = 13:00 UTC").
-Derive a suggested zone from the segment-geometry centroid via a bundled coarse
-lat/lng→IANA lookup, user-confirmable. Build instants with `Temporal.ZonedDateTime`
-(or a tz lib), never browser-local `Date`. Reject spring-forward gap times; disambiguate
-fall-back repeats. Flag/split "between X and Y" runs that cross a tz boundary. This is a
-subsystem, not a bullet.
+### 2. CORRECTED — WME uses location-local wall-clock values
+The original review inferred that `addClosure` milliseconds represented absolute UTC
+instants. Inspection of the current SDK implementation disproved that: it converts the
+number with `moment.utc(ms).format("YYYY-MM-DD HH:mm")`, while WME closure models store
+that timezone-free string as local time at the closure location. WME Advanced Closures
+uses a browser-offset subtraction to produce the same representation.
+
+Use a stricter, browser-timezone-independent implementation: accept
+`YYYY-MM-DD HH:mm`, validate its numeric components, and encode them with
+`Date.UTC(year, month - 1, day, hour, minute)`. The model returns local wall-clock
+strings, the review UI labels them as local at the closure, and only the apply adapter
+produces the SDK millisecond carrier. No timezone API or IANA-zone subsystem is needed
+for normal WME closure-form behavior.
 
 ### 3. HIGH — "Between X and Y" pathfinding (auto-applied, sized as multi-day)
 `getConnectedSegments` = immediate neighbors only, no path solver. Real algorithm:
@@ -436,7 +447,7 @@ output is not an injection defense. Model authority stays small because determin
 code selects geometry.
 
 ### 6. MEDIUM — Monolith blocks testing (DECISION → final gate)
-Pure risky logic (tz, pathfind, direction/node mapping, schema, rollback-state) can't be
+Pure risky logic (WME local time, pathfind, direction/node mapping, schema, rollback-state) can't be
 unit-tested when entangled with DOM/GM/SDK. Both voices recommend: author pure ES
 modules in `src/`, isolate WME/GM/OpenAI behind adapters, bundle with esbuild into the
 single Tampermonkey file, test with Vitest. This changes the "no build step" ground rule
@@ -447,7 +458,7 @@ in CLAUDE.md → surfaced as a User Challenge at the final gate.
 | # | Phase | Decision | Classification | Principle | Rationale |
 |---|-------|----------|----------------|-----------|-----------|
 | 15 | Eng | Simulated-atomic apply (count-to-base undo) | Mechanical | P1 correctness | Both voices, identical algorithm |
-| 16 | Eng | Explicit IANA tz per workflow + subsystem | Mechanical | P1 correctness | Both voices; no SDK tz field |
+| 16 | Eng | Local wall-clock strings encoded with `Date.UTC(...)` | Corrected | SDK implementation | Supersedes the earlier absolute-instant assumption |
 | 17 | Eng | Pathfinding graph + refusal cases | Mechanical | P1 | Both voices; sized multi-day |
 | 18 | Eng | Disable turn closures in v1 | Mechanical | P1 safety | Both voices; no verified gate |
 | 19 | Eng | JSON-isolated context + id allowlist validation | Mechanical | P1 security | Both voices; injection defense |
@@ -475,7 +486,8 @@ Concerns that surfaced independently in 2+ phases (high-confidence signal):
 - CEO: SELECTIVE EXPANSION. Trust model reframed (hardened AI-first, user-confirmed).
   Dual voices CONFIRMED 6/6.
 - Design: 6/6 confirmed, all structural → visual spec + 6 interaction states applied.
-- Eng: 6/6 confirmed, 2 CRITICAL correctness bugs (timezone, atomicity) fixed in-plan.
+- Eng: 6/6 reviewed; atomicity remains CRITICAL. The timezone finding was later
+  corrected after inspecting the SDK implementation.
 - DX: skipped (no developer-facing surface).
 
 ## Deferred to TODOS
@@ -486,7 +498,7 @@ Concerns that surfaced independently in 2+ phases (high-confidence signal):
 
 ## Final gate resolution (2026-08-02)
 - **Build step: RESOLVED → no build, single file (user's ground rule stands).**
-  Testability without a build: keep all pure logic (tz, pathfind, directionMap,
+  Testability without a build: keep all pure logic (WME local time, pathfind, directionMap,
   proposalSchema, applyState) in a dependency-free namespace (e.g. `const Pure = {…}`)
   with zero WME/DOM/GM references; guard the userscript bootstrap so Node can load the
   same `script.js` and unit-test `Pure` directly (e.g. `if (typeof module!=='undefined')
