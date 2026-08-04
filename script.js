@@ -1022,6 +1022,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         const PROPOSAL_LAYER = "wme-ai-closures-proposals";
         const MODELS = new Set(["gpt-4.1-mini", "gpt-4.1-nano"]);
         let editorModeActive = false;
+        let editorProposalTab = "valid";
+        const expandedCorridorIds = new Set();
         let editingLockId = null;
         let allowedIdSet = new Set();
         let addSubModeActive = false;
@@ -1064,6 +1066,27 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures button { background: #1769e0; border: 0; border-radius: 4px; color: white; cursor: pointer; margin-top: 10px; padding: 8px 11px; }
             .wme-ai-closures button:disabled { cursor: wait; opacity: .6; }
             .wme-ai-closures .secondary { background: #5f6368; }
+            .wme-ai-closures .tab-bar { border-bottom: 1px solid #d5d9df; display: flex; gap: 4px; margin-bottom: 12px; }
+            .wme-ai-closures .tab-button { background: transparent; border-bottom: 3px solid transparent; border-radius: 0; color: #5f6368; flex: 1; font-weight: 600; margin: 0; }
+            .wme-ai-closures .tab-button.active { border-bottom-color: #1769e0; color: #1769e0; }
+            .wme-ai-closures .tab-button:disabled { color: #9aa0a6; cursor: not-allowed; }
+            .wme-ai-closures .tab-panel[hidden] { display: none; }
+            .wme-ai-closures .stage { border: 1px solid #d5d9df; border-radius: 5px; margin-bottom: 9px; overflow: hidden; }
+            .wme-ai-closures .stage-header { align-items: center; background: #f5f7fa; border-radius: 0; color: #202124; display: flex; gap: 8px; margin: 0; padding: 9px 10px; text-align: left; width: 100%; }
+            .wme-ai-closures .stage-header:hover { background: #edf1f5; }
+            .wme-ai-closures .stage-caret { flex: 0 0 auto; width: 10px; }
+            .wme-ai-closures .stage-title { flex: 1 1 auto; font-weight: 600; }
+            .wme-ai-closures .stage-body { padding: 0 10px 10px; }
+            .wme-ai-closures .stage.collapsed .stage-body { display: none; }
+            .wme-ai-closures .stage-progress { flex: 0 0 94px; }
+            .wme-ai-closures .progress-label { color: #5f6368; display: block; font-size: 11px; margin-bottom: 2px; text-align: right; }
+            .wme-ai-closures .progress-track { background: #dfe3e8; border-radius: 999px; display: block; height: 5px; overflow: hidden; }
+            .wme-ai-closures .progress-fill { background: #1769e0; display: block; height: 100%; transition: width .2s ease; width: 0; }
+            .wme-ai-closures .settings-status { color: #5f6368; display: block; font-size: 12px; margin-top: 5px; min-height: 17px; }
+            .wme-ai-closures .regenerate-warning { background: #fff4e5; border: 1px solid #f0c36d; border-radius: 4px; margin-top: 10px; padding: 8px; }
+            .wme-ai-closures .regenerate-warning p { margin: 0; }
+            .wme-ai-closures .regenerate-actions { display: flex; gap: 6px; }
+            .wme-ai-closures .apply-summary { margin: 10px 0 0; }
             .wme-ai-closures .hint { color: #5f6368; font-size: 12px; margin: 5px 0; }
             .wme-ai-closures .warning { color: #8a4b00; font-size: 12px; margin: 5px 0; }
             .wme-ai-closures .status { margin: 10px 0; min-height: 19px; }
@@ -1084,8 +1107,6 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures .map-review { border: 1px solid #d5d9df; border-radius: 4px; margin-top: 10px; padding: 8px; }
             .wme-ai-closures .map-review h3 { font-size: 14px; margin: 0 0 5px; }
             .wme-ai-closures .map-review p { margin: 4px 0; }
-            .wme-ai-closures .progress { background: #f5f7fa; border: 1px solid #d5d9df; border-radius: 5px; margin-bottom: 10px; padding: 7px 9px; }
-            .wme-ai-closures .progress p { margin: 2px 0; }
             .wme-ai-closures .interpretation { margin-top: 8px; }
             .wme-ai-closures .interpretation pre { background: #f5f6f7; max-height: 220px; overflow: auto; padding: 7px; white-space: pre-wrap; }
             .waic-editor { background: #fff; border: 1px solid #c7ccd3; border-radius: 8px; box-shadow: 0 3px 14px #0004; box-sizing: border-box; color: #202124; font: 13px/1.4 sans-serif; left: 50%; max-width: 620px; min-width: 420px; padding: 11px 13px; position: absolute; top: 12px; transform: translateX(-50%); z-index: 1000; }
@@ -1098,6 +1119,15 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .waic-editor button.secondary { background: #5f6368; }
             .waic-editor button.danger { background: #b3261e; }
             .waic-editor button:disabled { cursor: default; opacity: .45; }
+            .waic-editor .tab-bar { border-bottom: 1px solid #d5d9df; display: flex; gap: 4px; margin-top: 10px; }
+            .waic-editor .tab-button { background: transparent; border-bottom: 3px solid transparent; border-radius: 0; color: #5f6368; flex: 1; font-weight: 600; }
+            .waic-editor .tab-button.active { border-bottom-color: #1769e0; color: #1769e0; }
+            .waic-editor .proposal-tab-panel { margin-top: 8px; }
+            .waic-editor .corridor-head { align-items: center; background: transparent; color: #202124; display: flex; gap: 6px; margin: 0; padding: 4px 0; text-align: left; width: 100%; }
+            .waic-editor .corridor-head:hover { color: #1769e0; }
+            .waic-editor .corridor-caret { flex: 0 0 auto; width: 10px; }
+            .waic-editor .corridor-card.collapsed .group-list { display: none; }
+            .waic-editor .rejected { color: #a12622; }
             .waic-editor .legend { border-top: 1px solid #e0e3e7; color: #4b5056; display: flex; flex-wrap: wrap; font-size: 11px; gap: 5px 12px; margin-top: 8px; padding-top: 7px; }
             .waic-editor .swatch { color: #d93025; font-size: 15px; font-weight: 700; }
             .waic-editor .detail { background: #f5f7fa; border-radius: 4px; margin-top: 8px; padding: 7px; }
@@ -1441,17 +1471,89 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         function buildUi() {
             const root = element("section", { className: "wme-ai-closures" });
             root.append(element("h2", {}, "WME AI Closures"));
-            const progress = element("div", { className: "progress", "aria-live": "polite" });
-            const progressEvent = element("p", {}, "Step 1 · Event: None");
-            const progressClosures = element("p", {}, "Step 2 · Closures: 0 proposed · editor closed");
-            const progressSubmit = element("p", {}, "Step 3 · Submit: not staged yet");
-            progress.append(progressEvent, progressClosures, progressSubmit);
-            root.append(progress);
 
-            const promptLabel = element("label", { for: "wme-ai-prompt" }, "Closure request");
+            const tabBar = element("div", { className: "tab-bar", role: "tablist" });
+            const homeTab = element("button", {
+                type: "button",
+                className: "tab-button",
+                role: "tab",
+                "aria-controls": "wme-ai-home-panel",
+            }, "Home");
+            const settingsTab = element("button", {
+                type: "button",
+                className: "tab-button",
+                role: "tab",
+                "aria-controls": "wme-ai-settings-panel",
+            }, "Settings");
+            tabBar.append(homeTab, settingsTab);
+
+            const homePanel = element("div", {
+                id: "wme-ai-home-panel",
+                className: "tab-panel",
+                role: "tabpanel",
+            });
+            const settingsPanel = element("div", {
+                id: "wme-ai-settings-panel",
+                className: "tab-panel",
+                role: "tabpanel",
+            });
+
+            const activateTab = (tabName) => {
+                if (tabName === "home" && homeTab.disabled) return;
+                const homeActive = tabName === "home";
+                homeTab.classList.toggle("active", homeActive);
+                settingsTab.classList.toggle("active", !homeActive);
+                homeTab.setAttribute("aria-selected", String(homeActive));
+                settingsTab.setAttribute("aria-selected", String(!homeActive));
+                homePanel.hidden = !homeActive;
+                settingsPanel.hidden = homeActive;
+            };
+            homeTab.addEventListener("click", () => activateTab("home"));
+            settingsTab.addEventListener("click", () => activateTab("settings"));
+
+            const createProgress = (labelText) => {
+                const container = element("span", { className: "stage-progress" });
+                const label = element("span", { className: "progress-label" }, labelText);
+                const track = element("span", {
+                    className: "progress-track",
+                    role: "progressbar",
+                    "aria-valuemin": "0",
+                    "aria-valuemax": "0",
+                    "aria-valuenow": "0",
+                });
+                const fill = element("span", { className: "progress-fill" });
+                track.append(fill);
+                container.append(label, track);
+                return { container, label, track, fill };
+            };
+
+            const createStage = (title, expanded, progressBar = null) => {
+                const stage = element("section", { className: `stage${expanded ? "" : " collapsed"}` });
+                const header = element("button", {
+                    type: "button",
+                    className: "stage-header",
+                    "aria-expanded": String(expanded),
+                });
+                const caret = element("span", { className: "stage-caret", "aria-hidden": "true" }, expanded ? "▾" : "▸");
+                header.append(caret, element("span", { className: "stage-title" }, title));
+                if (progressBar) header.append(progressBar.container);
+                const body = element("div", { className: "stage-body" });
+                const setExpanded = (nextExpanded) => {
+                    stage.classList.toggle("collapsed", !nextExpanded);
+                    header.setAttribute("aria-expanded", String(nextExpanded));
+                    caret.textContent = nextExpanded ? "▾" : "▸";
+                };
+                header.addEventListener("click", () => {
+                    setExpanded(header.getAttribute("aria-expanded") !== "true");
+                });
+                stage.append(header, body);
+                return { stage, body, setExpanded };
+            };
+
             const prompt = element("textarea", {
                 id: "wme-ai-prompt",
                 placeholder: "Close Main St for the parade from 9 AM to noon…",
+                "aria-label": "Closure request",
             });
             const mapCenterHint = element(
                 "p",
@@ -1459,8 +1561,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 "Before generating, center the map on the event and zoom out far enough to load the full closure route.",
             );
 
-            const eventSelectLabel = element("label", { for: "wme-ai-event" }, "Existing event");
-            const eventSelect = element("select", { id: "wme-ai-event" });
+            const eventSelect = element("select", { id: "wme-ai-event", "aria-label": "Existing event" });
             const eventStatus = element("span", {
                 className: "event-status",
                 role: "status",
@@ -1512,19 +1613,34 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const storedModel = GM_getValue(STORAGE_KEY_MODEL, "gpt-4.1-mini");
             modelSelect.value = MODELS.has(storedModel) ? storedModel : "gpt-4.1-mini";
 
-            const saveSettings = element("button", { type: "button", className: "secondary" }, "Save settings");
-            const settingsStatus = element("span", { role: "status", "aria-live": "polite" });
+            const unlockHint = element(
+                "p",
+                { className: "hint" },
+                "Enter an API key to unlock the workflow.",
+            );
+            const saveSettings = element("button", { type: "button" }, "Save");
+            const settingsStatus = element("span", {
+                className: "settings-status",
+                role: "status",
+                "aria-live": "polite",
+            });
+            const setHomeLocked = (locked) => {
+                homeTab.disabled = locked;
+                homeTab.setAttribute("aria-disabled", String(locked));
+                unlockHint.hidden = !locked;
+                activateTab(locked ? "settings" : "home");
+            };
             saveSettings.addEventListener("click", () => {
-                GM_setValue(STORAGE_KEY_API, keyInput.value.trim());
+                const savedKey = keyInput.value.trim();
+                GM_setValue(STORAGE_KEY_API, savedKey);
                 GM_setValue(STORAGE_KEY_MODEL, modelSelect.value);
-                settingsStatus.textContent = " Saved.";
+                settingsStatus.textContent = "Saved.";
+                setHomeLocked(!savedKey);
             });
 
-            const generate = element("button", { type: "button" }, "Generate proposals");
+            const generate = element("button", { type: "button" }, "Generate closures");
             const status = element("div", { className: "status", role: "status", "aria-live": "polite" });
             const interpretation = element("div", { className: "interpretation" });
-            const results = element("div", { className: "results", "aria-live": "polite" });
-            results.append(element("p", {}, "No proposals generated yet."));
             const closureMapToggle = element(
                 "button",
                 { type: "button", className: "secondary" },
@@ -1534,32 +1650,72 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const mapReview = element("div", { className: "map-review", "aria-live": "polite" });
             mapReview.append(element("p", {}, "Generate proposals to review them on the map."));
 
-            root.append(
-                promptLabel,
-                prompt,
-                mapCenterHint,
-                eventSelectLabel,
-                eventSelect,
-                eventStatus,
-                keyLabel,
-                keyInput,
-                warning,
-                modelLabel,
-                modelSelect,
-                saveSettings,
-                settingsStatus,
+            const regenerateWarning = element("div", {
+                className: "regenerate-warning",
+                role: "alert",
+            });
+            regenerateWarning.hidden = true;
+            const regenerateMessage = element("p");
+            const regenerateActions = element("div", { className: "regenerate-actions" });
+            const confirmRegenerate = element("button", { type: "button" }, "Confirm regenerate");
+            const cancelRegenerate = element("button", {
+                type: "button",
+                className: "secondary",
+            }, "Cancel");
+            regenerateActions.append(confirmRegenerate, cancelRegenerate);
+            regenerateWarning.append(regenerateMessage, regenerateActions);
+
+            const stage3Progress = createProgress("Proposals: 0");
+            const applyProgress = createProgress("Applied: 0/0");
+            const stage1 = createStage("Stage 1 — Prompt", true);
+            const stage2 = createStage("Stage 2 — MTE", false);
+            const stage3 = createStage("Stage 3 — Generate & Edit Proposals", false, stage3Progress);
+            const stage4 = createStage("Stage 4 — Apply", false, applyProgress);
+
+            const generateMte = element(
+                "button",
+                { type: "button", disabled: "disabled" },
+                "Generate MTE (coming soon)",
+            );
+            const applySummary = element(
+                "p",
+                { className: "apply-summary", "aria-live": "polite" },
+                "Ready to apply: 0 road closures across 0 corridors.",
+            );
+            const apply = element(
+                "button",
+                { type: "button", disabled: "disabled" },
+                "Apply closures (coming soon)",
+            );
+
+            stage1.body.append(prompt, mapCenterHint);
+            stage2.body.append(eventSelect, eventStatus, generateMte);
+            stage3.body.append(
                 generate,
+                regenerateWarning,
                 status,
                 interpretation,
                 closureMapToggle,
                 mapReview,
-                results,
             );
+            stage4.body.append(applySummary, apply);
+            homePanel.append(stage1.stage, stage2.stage, stage3.stage, stage4.stage);
+
+            settingsPanel.append(
+                keyLabel,
+                keyInput,
+                saveSettings,
+                settingsStatus,
+                warning,
+                unlockHint,
+                modelLabel,
+                modelSelect,
+            );
+            root.append(tabBar, homePanel, settingsPanel);
+            setHomeLocked(typeof storedKey !== "string" || !storedKey.trim());
 
             return {
                 root,
-                progressEvent,
-                progressClosures,
                 prompt,
                 eventSelect,
                 keyInput,
@@ -1567,10 +1723,23 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 generate,
                 status,
                 interpretation,
-                results,
                 closureMapToggle,
                 mapReview,
                 refreshEvents,
+                stage3Bar: stage3Progress.fill,
+                stage3ProgressLabel: stage3Progress.label,
+                stage3ProgressTrack: stage3Progress.track,
+                applyBar: applyProgress.fill,
+                applyProgressLabel: applyProgress.label,
+                applyProgressTrack: applyProgress.track,
+                applySummary,
+                regenerateWarning,
+                regenerateMessage,
+                confirmRegenerate,
+                cancelRegenerate,
+                setHomeLocked,
+                setStage3Expanded: stage3.setExpanded,
+                setStage4Expanded: stage4.setExpanded,
             };
         }
 
@@ -1965,7 +2134,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         // Renders one corridor card with a selectable line per schedule variant.
         // Clicking a variant passes its first proposal index to selectProposal,
         // which expands the selection to the whole schedule group.
-        function renderGroupList(container, proposals, selectedIndexes, onSelect) {
+        function renderGroupList(container, proposals, selectedIndexes, onSelect, onToggleExpand) {
             const summaries = Pure.schedule.summarize(proposals);
             const bindings = [];
             const bindingByKey = new Map();
@@ -1991,10 +2160,25 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 });
             });
 
-            for (const variants of corridors.values()) {
-                const card = element("div", { className: "corridor-card" });
-                const head = element("p", { className: "corridor-head" });
-                head.append(element("strong", {}, variants[0].summary.rangeText));
+            for (const [corridorId, variants] of corridors.entries()) {
+                const expanded = expandedCorridorIds.has(corridorId);
+                const card = element("div", {
+                    className: `corridor-card${expanded ? "" : " collapsed"}`,
+                });
+                const head = element("button", {
+                    type: "button",
+                    className: "corridor-head",
+                    "aria-expanded": String(expanded),
+                });
+                head.append(
+                    element("span", { className: "corridor-caret", "aria-hidden": "true" }, expanded ? "▾" : "▸"),
+                    element("strong", {}, variants[0].summary.rangeText),
+                );
+                head.addEventListener("click", () => {
+                    if (expandedCorridorIds.has(corridorId)) expandedCorridorIds.delete(corridorId);
+                    else expandedCorridorIds.add(corridorId);
+                    onToggleExpand();
+                });
                 const list = element("ol", { className: "group-list" });
                 for (const { summary, binding } of variants) {
                     const selected = binding.memberIndexes.length > 0
@@ -2018,28 +2202,6 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             return summaries.length;
         }
 
-        function renderResults(container, validation, selectedIndexes, onSelect) {
-            container.replaceChildren();
-            if (validation.proposals.length === 0 && validation.errors.length === 0) {
-                container.append(element("p", {}, "The model returned no closure proposals."));
-                return;
-            }
-
-            if (validation.proposals.length > 0) {
-                const summaries = Pure.schedule.summarize(validation.proposals);
-                const corridorCount = new Set(summaries.map((summary) => summary.corridorId)).size;
-                container.append(element("h3", {}, `Valid proposals (${corridorCount})`));
-                renderGroupList(container, validation.proposals, selectedIndexes, onSelect);
-            }
-
-            if (validation.errors.length > 0) {
-                container.append(element("h3", { className: "rejected" }, `Rejected (${validation.errors.length})`));
-                const rejected = element("ul", { className: "rejected" });
-                for (const error of validation.errors) rejected.append(element("li", {}, error));
-                container.append(rejected);
-            }
-        }
-
         function renderMapReview(container, proposals, missingOnMap) {
             container.replaceChildren();
             if (proposals.length === 0) {
@@ -2060,10 +2222,31 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         let activeValidation = { ok: true, proposals: [], errors: [] };
 
         function updateSidebarProgress() {
-            const selectedOption = ui.eventSelect.options[ui.eventSelect.selectedIndex];
-            ui.progressEvent.textContent = `Step 1 · Event: ${selectedOption?.textContent || "None"}`;
-            ui.progressClosures.textContent = `Step 2 · Closures: ${activeValidation.proposals.length} proposed · editor ${editorModeActive ? "open" : "closed"}`;
-            ui.closureMapToggle.disabled = activeValidation.proposals.length === 0;
+            const roadCount = activeValidation.proposals.length;
+            const attemptedCount = roadCount + activeValidation.errors.length;
+            const proposalPercent = attemptedCount > 0
+                ? Math.round((roadCount / attemptedCount) * 100)
+                : 0;
+            const corridorCount = new Set(Pure.schedule.summarize(
+                activeValidation.proposals,
+            ).map((summary) => summary.corridorId)).size;
+
+            ui.stage3ProgressLabel.textContent = attemptedCount > 0
+                ? `Proposals: ${roadCount}/${attemptedCount}`
+                : "Proposals: 0";
+            ui.stage3Bar.style.width = `${proposalPercent}%`;
+            ui.stage3ProgressTrack.setAttribute("aria-valuemax", String(attemptedCount));
+            ui.stage3ProgressTrack.setAttribute("aria-valuenow", String(roadCount));
+
+            ui.applyProgressLabel.textContent = roadCount > 0
+                ? `Applied: 0/${roadCount}`
+                : "Applied: 0/0";
+            ui.applyBar.style.width = "0%";
+            ui.applyProgressTrack.setAttribute("aria-valuemax", String(roadCount));
+            ui.applyProgressTrack.setAttribute("aria-valuenow", "0");
+            ui.applySummary.textContent = `Ready to apply: ${roadCount} road closure(s) across ${corridorCount} corridor(s).`;
+
+            ui.closureMapToggle.disabled = roadCount === 0;
             ui.closureMapToggle.textContent = editorModeActive
                 ? "Editor open (see map)"
                 : "Open proposal editor";
@@ -2406,14 +2589,56 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             toolbar.append(actions);
             renderLegend(toolbar);
 
-            if (activeValidation.proposals.length > 0) {
+            const summaries = Pure.schedule.summarize(activeValidation.proposals);
+            const corridorCount = new Set(summaries.map((summary) => summary.corridorId)).size;
+            const rejectedCount = activeValidation.errors.length;
+            const tabBar = element("div", {
+                className: "tab-bar",
+                role: "tablist",
+            });
+            const validTab = element("button", {
+                type: "button",
+                className: `tab-button${editorProposalTab === "valid" ? " active" : ""}`,
+                role: "tab",
+                "aria-selected": String(editorProposalTab === "valid"),
+            }, `Valid Proposals (${corridorCount})`);
+            const rejectedTab = element("button", {
+                type: "button",
+                className: `tab-button${editorProposalTab === "rejected" ? " active" : ""}`,
+                role: "tab",
+                "aria-selected": String(editorProposalTab === "rejected"),
+            }, `Rejected Proposals (${rejectedCount})`);
+            validTab.addEventListener("click", () => {
+                editorProposalTab = "valid";
+                renderEditorToolbar();
+            });
+            rejectedTab.addEventListener("click", () => {
+                editorProposalTab = "rejected";
+                renderEditorToolbar();
+            });
+            tabBar.append(validTab, rejectedTab);
+
+            const panel = element("div", { className: "proposal-tab-panel", role: "tabpanel" });
+            if (editorProposalTab === "valid" && activeValidation.proposals.length > 0) {
                 renderGroupList(
-                    toolbar,
+                    panel,
                     activeValidation.proposals,
                     selectedProposalIndexes,
                     selectProposal,
+                    renderEditorToolbar,
                 );
+            } else if (editorProposalTab === "valid") {
+                panel.append(element("p", { className: "empty" }, "No valid proposals."));
+            } else if (rejectedCount > 0) {
+                const rejected = element("ul", { className: "rejected" });
+                for (const error of activeValidation.errors) {
+                    rejected.append(element("li", {}, error));
+                }
+                panel.append(rejected);
+            } else {
+                panel.append(element("p", { className: "empty" }, "No rejected proposals."));
             }
+            toolbar.append(tabBar, panel);
         }
 
         function enterEditorMode() {
@@ -2468,12 +2693,6 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             selectedProposalIndexes = new Set([...selectedProposalIndexes].filter((index) => (
                 Number.isInteger(index) && Boolean(activeValidation.proposals[index])
             )));
-            renderResults(
-                ui.results,
-                activeValidation,
-                selectedProposalIndexes,
-                selectProposal,
-            );
             try {
                 const rendered = renderProposalLayer(
                     activeValidation.proposals,
@@ -2635,7 +2854,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             ctrlDown = false;
         });
 
-        ui.generate.addEventListener("click", async () => {
+        async function runGeneration() {
             const prompt = ui.prompt.value.trim();
             const key = ui.keyInput.value.trim();
             if (!prompt) {
@@ -2645,6 +2864,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             if (!key) {
                 ui.status.textContent = "Enter an OpenAI API key. Saving it is optional.";
                 return;
+            }
+            ui.regenerateWarning.hidden = true;
+            if (activeValidation.proposals.length > 0) {
+                activeValidation = { ok: true, proposals: [], errors: [] };
+                selectedProposalIndexes = new Set();
+                refreshProposalReview();
             }
             const generationMapCenter = sdk.Map.getMapCenter();
             ui.generate.disabled = true;
@@ -2715,7 +2940,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     ? new Set(groupIndexesForProposal(0))
                     : new Set();
                 refreshProposalReview();
-                if (validation.proposals.length > 0) enterEditorMode();
+                if (validation.proposals.length > 0) {
+                    enterEditorMode();
+                    // Advance the relevant stage: keep Generate open for review and
+                    // reveal Apply as the next step (headers stay independently toggleable).
+                    ui.setStage3Expanded(true);
+                    ui.setStage4Expanded(true);
+                }
                 ui.status.textContent = validation.ok
                     ? `Resolved ${validation.proposals.length} directional closure proposal(s) through the loaded road graph. Nothing has been changed on the map.`
                     : "Some road ranges could not be resolved safely. Review the map and warnings; nothing has been changed.";
@@ -2724,6 +2955,22 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             } finally {
                 ui.generate.disabled = false;
             }
+        }
+
+        ui.generate.addEventListener("click", () => {
+            const existingCount = activeValidation.proposals.length;
+            if (existingCount === 0) {
+                void runGeneration();
+                return;
+            }
+            ui.regenerateMessage.textContent = `This will discard ${existingCount} existing proposal(s) and regenerate.`;
+            ui.regenerateWarning.hidden = false;
+        });
+        ui.confirmRegenerate.addEventListener("click", () => {
+            void runGeneration();
+        });
+        ui.cancelRegenerate.addEventListener("click", () => {
+            ui.regenerateWarning.hidden = true;
         });
 
         const style = element("style");
