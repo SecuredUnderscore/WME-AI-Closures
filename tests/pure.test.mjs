@@ -472,6 +472,98 @@ test("proposal schema accepts a valid road proposal and derives SDK dates", () =
     assert.deepEqual(result.errors, []);
 });
 
+test("description builder returns trimmed simple reasons and verbatim custom text", () => {
+    assert.equal(Pure.description.build({ mode: "simple", reason: "  Road Repairs  " }), "Road Repairs");
+    assert.equal(Pure.description.build({ mode: "simple", reason: "   " }), "");
+    assert.equal(Pure.description.build({
+        mode: "custom",
+        reason: "Ignored",
+        customText: "  Fixed user text  ",
+    }), "  Fixed user text  ");
+});
+
+test("description builder formats a descriptive single-date closure", () => {
+    assert.equal(Pure.description.build({
+        mode: "descriptive",
+        reason: "Road Repairs",
+        summary: {
+            recurring: false,
+            daysOfWeek: null,
+            dailyStart: "07:00",
+            dailyEnd: "15:00",
+            firstDate: "2026-08-05",
+            lastDate: "2026-08-05",
+            crossesMidnight: false,
+        },
+    }), "Closed Aug 5 7:00am–3:00pm, Road Repairs");
+});
+
+test("description builder formats weekdays with the recurring end month", () => {
+    assert.equal(Pure.description.build({
+        mode: "descriptive",
+        reason: "Road Repairs",
+        summary: {
+            recurring: true,
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+            dailyStart: "07:00",
+            dailyEnd: "15:00",
+            firstDate: "2027-08-02",
+            lastDate: "2027-09-24",
+            crossesMidnight: false,
+        },
+    }), "Closed Weekdays 7:00am–3:00pm until Sep 2027, Road Repairs");
+});
+
+test("description builder special-cases weekends and daily schedules", () => {
+    const shared = {
+        recurring: true,
+        dailyStart: "09:00",
+        dailyEnd: "17:00",
+        firstDate: "2026-08-01",
+        lastDate: "2026-08-31",
+        crossesMidnight: false,
+    };
+    assert.equal(Pure.description.build({
+        mode: "descriptive",
+        reason: "Festival",
+        summary: { ...shared, daysOfWeek: ["SA", "SU"] },
+    }), "Closed Weekends 9:00am–5:00pm until Aug 2026, Festival");
+    assert.equal(Pure.description.build({
+        mode: "descriptive",
+        reason: "Festival",
+        summary: { ...shared, daysOfWeek: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"] },
+    }), "Closed Daily 9:00am–5:00pm until Aug 2026, Festival");
+});
+
+test("description builder marks overnight schedules and omits an empty reason", () => {
+    assert.equal(Pure.description.build({
+        mode: "descriptive",
+        reason: "Night work",
+        summary: {
+            recurring: true,
+            daysOfWeek: ["MO", "WE"],
+            dailyStart: "22:00",
+            dailyEnd: "06:00",
+            firstDate: "2026-08-03",
+            lastDate: "2026-08-17",
+            crossesMidnight: true,
+        },
+    }), "Closed Mon, Wed 10:00pm–6:00am (next day) until Aug 2026, Night work");
+    assert.equal(Pure.description.build({
+        mode: "descriptive",
+        reason: "  ",
+        summary: {
+            recurring: false,
+            daysOfWeek: null,
+            dailyStart: "07:00",
+            dailyEnd: "15:00",
+            firstDate: "2026-08-05",
+            lastDate: "2026-08-05",
+            crossesMidnight: false,
+        },
+    }), "Closed Aug 5 7:00am–3:00pm");
+});
+
 test("proposal schema rejects ids outside the allowlist", () => {
     const result = Pure.proposalSchema.validate([validRoadProposal({ segmentId: 999 })], new Set([123]));
 
@@ -542,6 +634,9 @@ test("corridor resolution emits one BOTH proposal per path segment", () => {
     assert.equal(result.proposals.length, 2);
     assert.deepEqual(result.proposals.map((proposal) => proposal.segmentId), [900, 901]);
     assert.ok(result.proposals.every((proposal) => proposal.direction === "BOTH"));
+    assert.ok(result.proposals.every((proposal) => (
+        proposal.reason === "Parade closure" && proposal.description === "Parade closure"
+    )));
 });
 
 test("corridor resolution emits separate base and override exception groups", () => {
@@ -615,6 +710,9 @@ test("corridor resolution emits separate base and override exception groups", ()
     assert.ok(exceptionProposals.every((proposal) => proposal.group.isException === true));
     assert.ok(exceptionProposals.every(
         (proposal) => proposal.description === "One-way, eastbound allowed",
+    ));
+    assert.ok(exceptionProposals.every(
+        (proposal) => proposal.reason === "One-way, eastbound allowed",
     ));
 });
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME AI Closures
 // @namespace    secured/wme-ai-closures
-// @version      0.2.0
+// @version      0.3.0
 // @match        https://*.waze.com/*editor*
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -375,6 +375,53 @@ const Pure = (() => {
         const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
         if (!match) return value || "";
         return `${SCHEDULE_MONTH_LABELS[Number(match[2]) - 1]} ${Number(match[3])}`;
+    }
+
+    function compactTime(value) {
+        const match = /^(\d{2}):(\d{2})$/.exec(value || "");
+        if (!match) return value || "";
+        const hour = Number(match[1]);
+        return `${hour % 12 || 12}:${match[2]}${hour < 12 ? "am" : "pm"}`;
+    }
+
+    function monthYear(value) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
+        if (!match) return value || "";
+        return `${SCHEDULE_MONTH_LABELS[Number(match[2]) - 1]} ${match[1]}`;
+    }
+
+    function buildDescription({ mode, summary, reason, customText } = {}) {
+        const trimmedReason = typeof reason === "string" ? reason.trim() : "";
+        if (mode === "simple") return trimmedReason;
+        if (mode === "custom" || (typeof mode === "string" && mode.startsWith("custom:"))) {
+            return typeof customText === "string" ? customText : "";
+        }
+
+        const schedule = summary && typeof summary === "object" ? summary : {};
+        const includedDays = new Set(Array.isArray(schedule.daysOfWeek)
+            ? schedule.daysOfWeek
+            : []);
+        let daysPart;
+        if (!schedule.recurring && schedule.firstDate === schedule.lastDate) {
+            daysPart = scheduleDateText(schedule.firstDate);
+        } else if (schedule.recurring) {
+            const isExactly = (days) => includedDays.size === days.length
+                && days.every((day) => includedDays.has(day));
+            if (isExactly(["MO", "TU", "WE", "TH", "FR"])) daysPart = "Weekdays";
+            else if (isExactly(["SA", "SU"])) daysPart = "Weekends";
+            else if (isExactly(SCHEDULE_DAY_ORDER)) daysPart = "Daily";
+            else daysPart = scheduleDayText(schedule.daysOfWeek);
+        } else {
+            daysPart = scheduleDateText(schedule.firstDate);
+        }
+        const timePart = ` ${compactTime(schedule.dailyStart)}–${compactTime(schedule.dailyEnd)}`
+            + (schedule.crossesMidnight ? " (next day)" : "");
+        const untilPart = schedule.recurring
+            && schedule.lastDate
+            && schedule.lastDate !== schedule.firstDate
+            ? ` until ${monthYear(schedule.lastDate)}`
+            : "";
+        return `Closed ${daysPart}${timePart}${untilPart}${trimmedReason ? `, ${trimmedReason}` : ""}`;
     }
 
     function summarizeSchedule(proposals) {
@@ -952,6 +999,7 @@ const Pure = (() => {
                             startLocal: occurrence.startLocal,
                             endLocal: occurrence.endLocal,
                             description: variant.description,
+                            reason: variant.description,
                             eventId: null,
                             confidence: 1,
                             group: variant.group,
@@ -974,6 +1022,7 @@ const Pure = (() => {
         directionMap: Object.freeze({ label: directionLabel, expandDirections }),
         wmeTime: Object.freeze({ parseLocalDateTime, formatLocalDateTime }),
         schedule: Object.freeze({ expand: expandSchedule, summarize: summarizeSchedule }),
+        description: Object.freeze({ build: buildDescription }),
         proposalMap: Object.freeze({ geometry: proposalGeometry }),
         corridor: Object.freeze({ normalizeRoadName, resolve: resolveCorridorIntents }),
         nodes: Object.freeze({ model: nodeClosureModel }),
@@ -987,7 +1036,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
     // The real page window is `unsafeWindow` (see SDK docs → Troubleshooting).
     const pageWindow = (typeof unsafeWindow !== "undefined") ? unsafeWindow : window;
 
-    console.info(`${LOG} userscript loaded (v0.2.0). Waiting for WME SDK…`, {
+    console.info(`${LOG} userscript loaded (v0.3.0). Waiting for WME SDK…`, {
         hasUnsafeWindow: typeof unsafeWindow !== "undefined",
         hasSdkInitialized: typeof pageWindow.SDK_INITIALIZED !== "undefined",
         hasGetWmeSdk: typeof pageWindow.getWmeSdk,
@@ -1019,6 +1068,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
         const STORAGE_KEY_API = "wme-ai-closures.openai-api-key";
         const STORAGE_KEY_MODEL = "wme-ai-closures.openai-model";
+        const STORAGE_KEY_DESC_MODE = "wme-ai-closures.description-mode";
+        const STORAGE_KEY_CUSTOM_TEXTS = "wme-ai-closures.custom-descriptions";
         const PROPOSAL_LAYER = "wme-ai-closures-proposals";
         const MODELS = new Set(["gpt-4.1-mini", "gpt-4.1-nano"]);
         let editorModeActive = false;
@@ -1041,6 +1092,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         let proposalSegmentIndex = new Map();
         const nodeClosedOverrides = new Map();
         let currentNodeDescriptors = new Map();
+        let descriptionPopup = null;
         const MTE_CATEGORIES = [
             "CONCERT",
             "CONSTRUCTION",
@@ -1055,6 +1107,70 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             "SUMMIT",
             "UNPLANNED_DISRUPTION",
         ];
+
+        function loadCustomTexts() {
+            try {
+                const parsed = JSON.parse(GM_getValue(STORAGE_KEY_CUSTOM_TEXTS, "[]"));
+                if (!Array.isArray(parsed)) return [];
+                return parsed.filter((item) => item
+                    && typeof item === "object"
+                    && typeof item.id === "string"
+                    && typeof item.text === "string");
+            } catch (_error) {
+                return [];
+            }
+        }
+
+        function saveCustomTexts(list) {
+            GM_setValue(STORAGE_KEY_CUSTOM_TEXTS, JSON.stringify(Array.isArray(list) ? list : []));
+        }
+
+        function proposalGroupBindings(proposals) {
+            const bindings = [];
+            const bindingByKey = new Map();
+            proposals.forEach((proposal, index) => {
+                const hasGroup = proposal?.group && typeof proposal.group === "object";
+                const key = hasGroup ? `group-${proposal.group.id}` : `singleton-${index}`;
+                if (!bindingByKey.has(key)) {
+                    const binding = { key, firstIndex: index, memberIndexes: [] };
+                    bindingByKey.set(key, binding);
+                    bindings.push(binding);
+                }
+                bindingByKey.get(key).memberIndexes.push(index);
+            });
+            return bindings;
+        }
+
+        function applyDescriptionMode(proposals, mode) {
+            const summaries = Pure.schedule.summarize(proposals);
+            const bindings = proposalGroupBindings(proposals);
+            const customId = typeof mode === "string" && mode.startsWith("custom:")
+                ? mode.slice("custom:".length)
+                : null;
+            const customText = customId === null
+                ? null
+                : loadCustomTexts().find((item) => item.id === customId)?.text;
+            const effectiveMode = customId !== null && typeof customText !== "string"
+                ? "descriptive"
+                : mode;
+            summaries.forEach((summary, summaryIndex) => {
+                const binding = bindings[summaryIndex];
+                if (!binding) return;
+                const members = binding.memberIndexes.map((index) => proposals[index]).filter(Boolean);
+                const firstMember = members[0];
+                const reason = typeof firstMember?.reason === "string"
+                    ? firstMember.reason
+                    : (typeof firstMember?.description === "string" ? firstMember.description : "");
+                const finalText = Pure.description.build({
+                    mode: effectiveMode,
+                    summary,
+                    reason,
+                    customText,
+                });
+                for (const member of members) member.description = finalText;
+            });
+            return proposals;
+        }
 
         const styles = `
             .wme-ai-closures { box-sizing: border-box; color: #202124; font: 13px/1.4 sans-serif; padding: 12px; }
@@ -1083,6 +1199,17 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures .progress-track { background: #dfe3e8; border-radius: 999px; display: block; height: 5px; overflow: hidden; }
             .wme-ai-closures .progress-fill { background: #1769e0; display: block; height: 100%; transition: width .2s ease; width: 0; }
             .wme-ai-closures .settings-status { color: #5f6368; display: block; font-size: 12px; margin-top: 5px; min-height: 17px; }
+            .wme-ai-closures .desc-mode-row { align-items: center; display: flex; gap: 6px; }
+            .wme-ai-closures .desc-mode-row select { flex: 1 1 auto; }
+            .wme-ai-closures .desc-mode-row button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
+            .wme-ai-closures .custom-text-inline { align-items: center; display: flex; gap: 6px; margin-top: 6px; }
+            .wme-ai-closures .custom-text-inline[hidden] { display: none; }
+            .wme-ai-closures .custom-text-inline input { flex: 1 1 auto; }
+            .wme-ai-closures .custom-text-inline button { flex: 0 0 auto; margin: 0; }
+            .wme-ai-closures .custom-text-list { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+            .wme-ai-closures .custom-text-row { align-items: center; border: 1px solid #d5d9df; border-radius: 4px; display: flex; gap: 6px; padding: 5px 7px; }
+            .wme-ai-closures .custom-text-row span { flex: 1 1 auto; overflow-wrap: anywhere; }
+            .wme-ai-closures .custom-text-row button { flex: 0 0 auto; margin: 0; padding: 3px 7px; }
             .wme-ai-closures .regenerate-warning { background: #fff4e5; border: 1px solid #f0c36d; border-radius: 4px; margin-top: 10px; padding: 8px; }
             .wme-ai-closures .regenerate-warning p { margin: 0; }
             .wme-ai-closures .regenerate-actions { display: flex; gap: 6px; }
@@ -1104,6 +1231,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures .group-item.selected, .waic-editor .group-item.selected { background: #eef4fe; border-left-color: #1769e0; }
             .wme-ai-closures .group-item p, .waic-editor .group-item p { margin: 2px 0; }
             .wme-ai-closures .group-item .hint, .waic-editor .group-item .hint { color: #5f6368; font-size: 12px; }
+            .waic-editor .group-row { align-items: stretch; display: flex; gap: 5px; }
+            .waic-editor .group-row .group-item { flex: 1 1 auto; }
+            .waic-editor .desc-chip { align-self: center; flex: 0 0 auto; font-size: 11px; padding: 5px 7px; position: relative; }
+            .waic-editor .desc-chip:hover::after { background: #202124; border-radius: 4px; bottom: calc(100% + 5px); color: #fff; content: attr(data-description); font-size: 11px; font-weight: 400; max-width: 300px; padding: 6px 8px; position: absolute; right: 0; text-align: left; white-space: normal; width: max-content; z-index: 3; }
             .wme-ai-closures .map-review { border: 1px solid #d5d9df; border-radius: 4px; margin-top: 10px; padding: 8px; }
             .wme-ai-closures .map-review h3 { font-size: 14px; margin: 0 0 5px; }
             .wme-ai-closures .map-review p { margin: 4px 0; }
@@ -1136,6 +1267,19 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .waic-editor textarea { border: 1px solid #b8bdc4; border-radius: 4px; font: inherit; min-height: 72px; padding: 7px; resize: vertical; width: 100%; }
             .waic-editor .warning { color: #8a4b00; margin: 5px 0; white-space: pre-wrap; }
             .waic-editor .error { color: #a12622; margin: 5px 0; white-space: pre-wrap; }
+            .waic-description-overlay { align-items: flex-start; background: #0005; display: flex; inset: 0; justify-content: center; padding-top: 80px; position: fixed; z-index: 10001; }
+            .waic-description-popup { background: #fff; border: 1px solid #c7ccd3; border-radius: 8px; box-shadow: 0 5px 20px #0005; box-sizing: border-box; color: #202124; font: 13px/1.4 sans-serif; max-width: 520px; padding: 13px; width: calc(100% - 30px); }
+            .waic-description-popup * { box-sizing: border-box; }
+            .waic-description-popup h3 { font-size: 15px; margin: 0 0 5px; }
+            .waic-description-popup p { margin: 4px 0; }
+            .waic-description-popup textarea { border: 1px solid #b8bdc4; border-radius: 4px; font: inherit; min-height: 68px; padding: 7px; resize: vertical; width: 100%; }
+            .waic-description-popup label { display: block; font-weight: 600; margin: 9px 0 4px; }
+            .waic-description-popup .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+            .waic-description-popup button { background: #1769e0; border: 0; border-radius: 4px; color: #fff; cursor: pointer; font: inherit; padding: 7px 10px; }
+            .waic-description-popup button.secondary { background: #5f6368; }
+            .waic-description-popup button:disabled { cursor: default; opacity: .45; }
+            .waic-description-popup .status { color: #5f6368; min-height: 18px; }
+            .waic-description-popup .status.error { color: #a12622; }
         `;
 
         function element(tagName, attributes = {}, textValue = null) {
@@ -1613,6 +1757,157 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const storedModel = GM_getValue(STORAGE_KEY_MODEL, "gpt-4.1-mini");
             modelSelect.value = MODELS.has(storedModel) ? storedModel : "gpt-4.1-mini";
 
+            const descModeLabel = element("label", { for: "wme-ai-description-mode" }, "Description mode");
+            const descModeSelect = element("select", { id: "wme-ai-description-mode" });
+            const addCustomInlineButton = element(
+                "button",
+                { type: "button" },
+                "+ Add custom text",
+            );
+            const descModeRow = element("div", { className: "desc-mode-row" });
+            descModeRow.append(descModeSelect, addCustomInlineButton);
+            const descModeHint = element("p", { className: "hint" });
+            const inlineCustomInput = element("input", {
+                type: "text",
+                placeholder: "Fixed description for every closure",
+                "aria-label": "New custom closure description",
+            });
+            const inlineCustomSave = element("button", { type: "button" }, "Save");
+            const inlineCustomEditor = element("div", { className: "custom-text-inline" });
+            inlineCustomEditor.hidden = true;
+            inlineCustomEditor.append(inlineCustomInput, inlineCustomSave);
+
+            const defaultDescModeLabel = element(
+                "label",
+                { for: "wme-ai-default-description-mode" },
+                "Default description mode",
+            );
+            const defaultDescModeSelect = element("select", {
+                id: "wme-ai-default-description-mode",
+            });
+            const customTextsLabel = element("label", {}, "Custom descriptions");
+            const customTextList = element("div", { className: "custom-text-list" });
+            const settingsCustomInput = element("input", {
+                type: "text",
+                placeholder: "Add a fixed closure description",
+                "aria-label": "Custom closure description",
+            });
+            const settingsCustomAdd = element("button", { type: "button" }, "Add");
+            const settingsCustomEditor = element("div", { className: "custom-text-inline" });
+            settingsCustomEditor.append(settingsCustomInput, settingsCustomAdd);
+
+            const modeOptionExists = (select, value) => [...select.options]
+                .some((option) => option.value === value);
+            const refreshDescModeOptions = () => {
+                const stageValue = descModeSelect.value;
+                const settingsValue = defaultDescModeSelect.value;
+                const customTexts = loadCustomTexts();
+                const fill = (select, previousValue) => {
+                    select.replaceChildren(
+                        element("option", { value: "descriptive" }, "Descriptive"),
+                        element("option", { value: "simple" }, "Simple"),
+                    );
+                    for (const item of customTexts) {
+                        const displayText = item.text.length > 60
+                            ? `${item.text.slice(0, 57)}…`
+                            : item.text;
+                        select.append(element(
+                            "option",
+                            { value: `custom:${item.id}`, title: item.text },
+                            displayText,
+                        ));
+                    }
+                    select.value = modeOptionExists(select, previousValue)
+                        ? previousValue
+                        : "descriptive";
+                };
+                fill(descModeSelect, stageValue);
+                fill(defaultDescModeSelect, settingsValue);
+            };
+            const updateDescModeHint = () => {
+                if (descModeSelect.value === "simple") {
+                    descModeHint.textContent = "Uses only the closure reason — e.g. \"Road Repairs\".";
+                    return;
+                }
+                if (descModeSelect.value.startsWith("custom:")) {
+                    const customId = descModeSelect.value.slice("custom:".length);
+                    const customText = loadCustomTexts().find((item) => item.id === customId)?.text || "";
+                    descModeHint.textContent = `Uses your fixed text for every closure: \"${customText}\". No adaptation.`;
+                    return;
+                }
+                descModeHint.textContent = "Builds each description from that closure's schedule and reason — e.g. \"Closed Weekdays 7:00am–3:00pm until Sep 2027, Road Repairs\". Adapts to each segment.";
+            };
+            const newCustomText = (text) => {
+                const list = loadCustomTexts();
+                let id;
+                do {
+                    id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                } while (list.some((item) => item.id === id));
+                list.push({ id, text });
+                saveCustomTexts(list);
+                return id;
+            };
+            const renderCustomTextList = () => {
+                customTextList.replaceChildren();
+                const customTexts = loadCustomTexts();
+                if (customTexts.length === 0) {
+                    customTextList.append(element("span", { className: "hint" }, "No custom descriptions saved."));
+                    return;
+                }
+                for (const item of customTexts) {
+                    const row = element("div", { className: "custom-text-row" });
+                    const remove = element("button", {
+                        type: "button",
+                        className: "secondary",
+                        title: `Remove ${item.text}`,
+                        "aria-label": `Remove ${item.text}`,
+                    }, "✕");
+                    remove.addEventListener("click", () => {
+                        saveCustomTexts(loadCustomTexts().filter((candidate) => candidate.id !== item.id));
+                        refreshDescModeOptions();
+                        updateDescModeHint();
+                        renderCustomTextList();
+                    });
+                    row.append(element("span", { title: item.text }, item.text), remove);
+                    customTextList.append(row);
+                }
+            };
+            refreshDescModeOptions();
+            const storedDescMode = GM_getValue(STORAGE_KEY_DESC_MODE, "descriptive");
+            const initialDescMode = typeof storedDescMode === "string"
+                && modeOptionExists(descModeSelect, storedDescMode)
+                ? storedDescMode
+                : "descriptive";
+            descModeSelect.value = initialDescMode;
+            defaultDescModeSelect.value = initialDescMode;
+            updateDescModeHint();
+            renderCustomTextList();
+            descModeSelect.addEventListener("change", updateDescModeHint);
+            addCustomInlineButton.addEventListener("click", () => {
+                inlineCustomEditor.hidden = false;
+                inlineCustomInput.focus();
+            });
+            inlineCustomSave.addEventListener("click", () => {
+                const text = inlineCustomInput.value.trim();
+                if (!text) return;
+                const id = newCustomText(text);
+                refreshDescModeOptions();
+                descModeSelect.value = `custom:${id}`;
+                updateDescModeHint();
+                renderCustomTextList();
+                inlineCustomInput.value = "";
+                inlineCustomEditor.hidden = true;
+            });
+            settingsCustomAdd.addEventListener("click", () => {
+                const text = settingsCustomInput.value.trim();
+                if (!text) return;
+                newCustomText(text);
+                settingsCustomInput.value = "";
+                refreshDescModeOptions();
+                updateDescModeHint();
+                renderCustomTextList();
+            });
+
             const unlockHint = element(
                 "p",
                 { className: "hint" },
@@ -1634,6 +1929,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 const savedKey = keyInput.value.trim();
                 GM_setValue(STORAGE_KEY_API, savedKey);
                 GM_setValue(STORAGE_KEY_MODEL, modelSelect.value);
+                GM_setValue(STORAGE_KEY_DESC_MODE, defaultDescModeSelect.value);
+                descModeSelect.value = defaultDescModeSelect.value;
+                updateDescModeHint();
                 settingsStatus.textContent = "Saved.";
                 setHomeLocked(!savedKey);
             });
@@ -1691,6 +1989,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             stage1.body.append(prompt, mapCenterHint);
             stage2.body.append(eventSelect, eventStatus, generateMte);
             stage3.body.append(
+                descModeLabel,
+                descModeRow,
+                inlineCustomEditor,
+                descModeHint,
                 generate,
                 regenerateWarning,
                 status,
@@ -1704,12 +2006,17 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             settingsPanel.append(
                 keyLabel,
                 keyInput,
-                saveSettings,
-                settingsStatus,
                 warning,
-                unlockHint,
                 modelLabel,
                 modelSelect,
+                defaultDescModeLabel,
+                defaultDescModeSelect,
+                customTextsLabel,
+                customTextList,
+                settingsCustomEditor,
+                saveSettings,
+                settingsStatus,
+                unlockHint,
             );
             root.append(tabBar, homePanel, settingsPanel);
             setHomeLocked(typeof storedKey !== "string" || !storedKey.trim());
@@ -1720,6 +2027,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 eventSelect,
                 keyInput,
                 modelSelect,
+                descModeSelect,
+                defaultDescModeSelect,
+                refreshDescModeOptions,
                 generate,
                 status,
                 interpretation,
@@ -2100,6 +2410,109 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             });
         }
 
+        function callOpenAIDescriptions({ prompt, groups, focusedId, model, key }) {
+            const now = new Date();
+            const today = [
+                String(now.getFullYear()).padStart(4, "0"),
+                String(now.getMonth() + 1).padStart(2, "0"),
+                String(now.getDate()).padStart(2, "0"),
+            ].join("-");
+            const systemPrompt = [
+                "You are editing the closure descriptions a user is reviewing in a list. Below is exactly what the user sees for every closure.",
+                "Rewrite descriptions to satisfy the user's instruction. Each closure has different attributes (schedule, direction, road, reason); adapt each description to its own closure — never copy one closure's specifics onto another.",
+                `By default change ONLY the focused closure (id = ${focusedId}). Change other closures only if the user's instruction clearly refers to them (e.g. 'all', 'every', 'the Main St ones').`,
+                "Keep each description concise and suitable for a WME road closure.",
+                "Return only the closures you are changing, each with its id and the full new description.",
+                `The user's current calendar date is ${today}.`,
+            ].join(" ");
+            const descriptionSchema = {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                    updates: {
+                        type: "array",
+                        items: {
+                            type: "object",
+                            additionalProperties: false,
+                            properties: {
+                                id: { type: "string" },
+                                description: { type: "string" },
+                            },
+                            required: ["id", "description"],
+                        },
+                    },
+                },
+                required: ["updates"],
+            };
+            const requestBody = {
+                model,
+                temperature: 0,
+                messages: [
+                    { role: "system", content: systemPrompt },
+                    {
+                        role: "user",
+                        content: `Visible closure groups:\n${JSON.stringify(groups, null, 2)}\n\nInstruction:\n${prompt}`,
+                    },
+                ],
+                response_format: {
+                    type: "json_schema",
+                    json_schema: {
+                        name: "closure_description_updates",
+                        strict: true,
+                        schema: descriptionSchema,
+                    },
+                },
+            };
+
+            return new Promise((resolve, reject) => {
+                GM_xmlhttpRequest({
+                    method: "POST",
+                    url: "https://api.openai.com/v1/chat/completions",
+                    headers: {
+                        Authorization: `Bearer ${key}`,
+                        "Content-Type": "application/json",
+                    },
+                    data: JSON.stringify(requestBody),
+                    timeout: 60000,
+                    onload(response) {
+                        if (response.status < 200 || response.status >= 300) {
+                            let detail = response.responseText || "";
+                            try {
+                                const parsedError = JSON.parse(response.responseText);
+                                detail = parsedError?.error?.message || detail;
+                            } catch (_ignore) { /* keep raw text */ }
+                            console.error(`${LOG} OpenAI HTTP ${response.status} body:`, response.responseText);
+                            reject(new Error(`OpenAI request failed with HTTP ${response.status}: ${detail.slice(0, 500)}`));
+                            return;
+                        }
+                        try {
+                            const body = JSON.parse(response.responseText);
+                            const content = body.choices?.[0]?.message?.content;
+                            const parsed = JSON.parse(content);
+                            if (!parsed || typeof parsed !== "object"
+                                || !Array.isArray(parsed.updates)
+                                || parsed.updates.some((update) => !update
+                                    || typeof update !== "object"
+                                    || Array.isArray(update)
+                                    || typeof update.id !== "string"
+                                    || typeof update.description !== "string")) {
+                                throw new Error("The structured response did not contain valid description updates.");
+                            }
+                            resolve(parsed);
+                        } catch (error) {
+                            reject(new Error(`Could not read the structured OpenAI response: ${error.message}`));
+                        }
+                    },
+                    onerror() {
+                        reject(new Error("The OpenAI request failed before a response was received."));
+                    },
+                    ontimeout() {
+                        reject(new Error("The OpenAI request timed out."));
+                    },
+                });
+            });
+        }
+
         function renderInterpretation(container, parsedIntent, resolverErrors, resolverDiagnostics) {
             container.replaceChildren();
             const details = element("details");
@@ -2136,18 +2549,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         // which expands the selection to the whole schedule group.
         function renderGroupList(container, proposals, selectedIndexes, onSelect, onToggleExpand) {
             const summaries = Pure.schedule.summarize(proposals);
-            const bindings = [];
-            const bindingByKey = new Map();
-            proposals.forEach((proposal, index) => {
-                const hasGroup = proposal?.group && typeof proposal.group === "object";
-                const key = hasGroup ? `group-${proposal.group.id}` : `singleton-${index}`;
-                if (!bindingByKey.has(key)) {
-                    const binding = { firstIndex: index, memberIndexes: [] };
-                    bindingByKey.set(key, binding);
-                    bindings.push(binding);
-                }
-                bindingByKey.get(key).memberIndexes.push(index);
-            });
+            const bindings = proposalGroupBindings(proposals);
 
             const corridors = new Map();
             summaries.forEach((summary, summaryIndex) => {
@@ -2184,6 +2586,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     const selected = binding.memberIndexes.length > 0
                         && binding.memberIndexes.every((index) => selectedIndexes.has(index));
                     const item = element("li");
+                    item.className = "group-row";
                     const button = element("button", {
                         type: "button",
                         className: `group-item${selected ? " selected" : ""}`,
@@ -2193,13 +2596,162 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         element("p", { className: "hint" }, summary.countText),
                     );
                     button.addEventListener("click", () => onSelect(binding.firstIndex));
-                    item.append(button);
+                    const description = proposals[binding.firstIndex]?.description || "";
+                    const descriptionChip = element("button", {
+                        type: "button",
+                        className: "desc-chip",
+                        title: description,
+                        "data-description": description,
+                        "aria-label": `Edit description: ${description}`,
+                    }, "Description");
+                    descriptionChip.addEventListener("click", (event) => {
+                        event.stopPropagation();
+                        renderDescriptionPopup(binding, summary);
+                    });
+                    item.append(button, descriptionChip);
                     list.append(item);
                 }
                 card.append(head, list);
                 container.append(card);
             }
             return summaries.length;
+        }
+
+        function closeDescriptionPopup() {
+            if (descriptionPopup) descriptionPopup.remove();
+            descriptionPopup = null;
+        }
+
+        function currentDescriptionGroups() {
+            const summaries = Pure.schedule.summarize(activeValidation.proposals);
+            const bindings = proposalGroupBindings(activeValidation.proposals);
+            return summaries.map((summary, index) => {
+                const binding = bindings[index];
+                const firstMember = binding
+                    ? activeValidation.proposals[binding.firstIndex]
+                    : null;
+                return {
+                    id: binding?.key || `unknown-${index}`,
+                    rangeText: summary.rangeText,
+                    scheduleText: summary.scheduleText,
+                    directionLabel: summary.directionLabel,
+                    reason: typeof firstMember?.reason === "string"
+                        ? firstMember.reason
+                        : (firstMember?.description || ""),
+                    currentDescription: firstMember?.description || "",
+                };
+            });
+        }
+
+        function renderDescriptionPopup(binding, summary) {
+            closeDescriptionPopup();
+            const overlay = element("div", { className: "waic-description-overlay" });
+            const popup = element("section", {
+                className: "waic-description-popup",
+                role: "dialog",
+                "aria-modal": "true",
+                "aria-label": "Edit closure description",
+            });
+            const currentDescription = element("textarea", {
+                "aria-label": "Current closure description",
+            });
+            currentDescription.value = activeValidation.proposals[binding.firstIndex]?.description || "";
+            const rewritePrompt = element("textarea", {
+                placeholder: "Describe how to change the description…",
+                "aria-label": "Description rewrite instruction",
+            });
+            const status = element("p", {
+                className: "status",
+                role: "status",
+                "aria-live": "polite",
+            });
+            const actions = element("div", { className: "actions" });
+            const save = element("button", { type: "button" }, "Save description");
+            const submit = element("button", { type: "button" }, "Submit AI rewrite");
+            const cancel = element("button", { type: "button", className: "secondary" }, "Cancel");
+            const setBusy = (busy) => {
+                currentDescription.disabled = busy;
+                rewritePrompt.disabled = busy;
+                save.disabled = busy;
+                submit.disabled = busy;
+                cancel.disabled = busy;
+            };
+            save.addEventListener("click", () => {
+                for (const index of binding.memberIndexes) {
+                    const proposal = activeValidation.proposals[index];
+                    if (proposal) proposal.description = currentDescription.value;
+                }
+                closeDescriptionPopup();
+                refreshProposalReview();
+                ui.status.textContent = "Description saved for the selected closure group.";
+            });
+            submit.addEventListener("click", async () => {
+                const prompt = rewritePrompt.value.trim();
+                const key = ui.keyInput.value.trim();
+                status.classList.remove("error");
+                if (!prompt) {
+                    status.textContent = "Describe how the description should change.";
+                    status.classList.add("error");
+                    return;
+                }
+                if (!key) {
+                    status.textContent = "Enter an OpenAI API key in the sidebar first.";
+                    status.classList.add("error");
+                    return;
+                }
+                setBusy(true);
+                status.textContent = "Rewriting description…";
+                try {
+                    const response = await callOpenAIDescriptions({
+                        prompt,
+                        groups: currentDescriptionGroups(),
+                        focusedId: binding.key,
+                        model: ui.modelSelect.value,
+                        key,
+                    });
+                    const bindingByKey = new Map(proposalGroupBindings(
+                        activeValidation.proposals,
+                    ).map((currentBinding) => [currentBinding.key, currentBinding]));
+                    let appliedCount = 0;
+                    for (const update of response.updates) {
+                        const currentBinding = bindingByKey.get(update.id);
+                        if (!currentBinding) continue;
+                        for (const index of currentBinding.memberIndexes) {
+                            const proposal = activeValidation.proposals[index];
+                            if (proposal) proposal.description = update.description;
+                        }
+                        appliedCount += 1;
+                    }
+                    closeDescriptionPopup();
+                    refreshProposalReview();
+                    ui.status.textContent = `Updated ${appliedCount} closure description${appliedCount === 1 ? "" : "s"}.`;
+                } catch (error) {
+                    setBusy(false);
+                    status.classList.add("error");
+                    status.textContent = error instanceof Error
+                        ? error.message
+                        : "Could not rewrite the description.";
+                }
+            });
+            cancel.addEventListener("click", closeDescriptionPopup);
+            actions.append(save, submit, cancel);
+            popup.append(
+                element("h3", {}, summary.rangeText),
+                element("p", {}, `${summary.directionLabel} · ${summary.scheduleText}`),
+                element("label", {}, "Current description"),
+                currentDescription,
+                element("label", {}, "AI rewrite instruction"),
+                rewritePrompt,
+                actions,
+                status,
+            );
+            overlay.append(popup);
+            overlay.addEventListener("click", (event) => {
+                if (event.target === overlay) closeDescriptionPopup();
+            });
+            document.body.append(overlay);
+            descriptionPopup = overlay;
+            currentDescription.focus();
         }
 
         function renderMapReview(container, proposals, missingOnMap) {
@@ -2220,6 +2772,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
         const ui = buildUi();
         let activeValidation = { ok: true, proposals: [], errors: [] };
+
+        function currentDescriptionMode() {
+            return ui.descModeSelect?.value || "descriptive";
+        }
 
         function updateSidebarProgress() {
             const roadCount = activeValidation.proposals.length;
@@ -2473,6 +3029,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         startLocal: window.startLocal,
                         endLocal: window.endLocal,
                         description: attributes.description,
+                        reason: attributes.description,
                         eventId,
                         confidence: 1,
                         group,
@@ -2485,6 +3042,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     proposals: [...activeValidation.proposals, ...validation.proposals],
                     errors: [...activeValidation.errors, ...validation.errors],
                 };
+                applyDescriptionMode(
+                    activeValidation.proposals.slice(firstNewIndex),
+                    currentDescriptionMode(),
+                );
                 if (validation.proposals.length === 0) {
                     addPanelMessage = validation.errors.join("\n") || "No valid proposals were added.";
                     addProposeBusy = false;
@@ -2664,6 +3225,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         }
 
         function exitEditorMode() {
+            closeDescriptionPopup();
             if (addSubModeActive) finishAddSubMode(false);
             releaseEditingLock();
             // KNOWN LIMITATION: no SDK getter for native layer states; restoring to WME default (on).
@@ -2840,6 +3402,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         document.addEventListener("keydown", (event) => {
             shiftDown = event.shiftKey;
             ctrlDown = event.ctrlKey || event.metaKey;
+            if (event.key === "Escape" && descriptionPopup) {
+                closeDescriptionPopup();
+                return;
+            }
             if (event.key === "Escape" && editorModeActive) {
                 selectedProposalIndexes = new Set();
                 refreshProposalReview();
@@ -2936,6 +3502,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     ],
                 };
                 activeValidation = validation;
+                applyDescriptionMode(activeValidation.proposals, currentDescriptionMode());
                 selectedProposalIndexes = validation.proposals.length > 0
                     ? new Set(groupIndexesForProposal(0))
                     : new Set();
