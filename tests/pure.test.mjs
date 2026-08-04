@@ -19,6 +19,13 @@ function validRoadProposal(overrides = {}) {
     };
 }
 
+function validatedRoadProposal(overrides = {}) {
+    const raw = validRoadProposal(overrides);
+    const result = Pure.proposalSchema.validate([raw], new Set([raw.segmentId]));
+    assert.equal(result.ok, true, result.errors.join("\n"));
+    return result.proposals[0];
+}
+
 function segment(id, fromNodeId, toNodeId, aliases, coordinates, length = 100) {
     return {
         id,
@@ -616,6 +623,138 @@ test("expandDirections creates the directional units for each proposal direction
     assert.deepEqual(
         Pure.directionMap.expandDirections(validRoadProposal({ direction: "REVERSE" })),
         [{ isForward: false }],
+    );
+});
+
+test("road closure requests build one forward request", () => {
+    const proposal = validatedRoadProposal({
+        direction: "FORWARD",
+        eventId: "event-1",
+    });
+    const result = Pure.apply.buildRoadClosureRequests({
+        proposals: [proposal],
+        segmentNodes: new Map([[123, { fromNodeId: 10, toNodeId: 20 }]]),
+        isNodeClosed: (nodeId) => nodeId === 10,
+        isPermanent: false,
+    });
+
+    assert.deepEqual(result, {
+        requests: [{
+            description: "Parade closure",
+            endDate: Date.UTC(2026, 7, 1, 15, 0),
+            fromNodeClosed: true,
+            isForward: true,
+            isPermanent: false,
+            segmentId: 123,
+            startDate: Date.UTC(2026, 7, 1, 13, 0),
+            trafficEventId: "event-1",
+        }],
+        skipped: [],
+    });
+});
+
+test("road closure requests build one reverse request from the to-node", () => {
+    const seenNodeIds = [];
+    const result = Pure.apply.buildRoadClosureRequests({
+        proposals: [validatedRoadProposal({ direction: "REVERSE" })],
+        segmentNodes: new Map([[123, { fromNodeId: 10, toNodeId: 20 }]]),
+        isNodeClosed: (nodeId) => {
+            seenNodeIds.push(nodeId);
+            return nodeId === 20;
+        },
+        isPermanent: false,
+    });
+
+    assert.equal(result.requests.length, 1);
+    assert.equal(result.requests[0].isForward, false);
+    assert.equal(result.requests[0].fromNodeClosed, true);
+    assert.deepEqual(seenNodeIds, [20]);
+});
+
+test("road closure requests expand BOTH and resolve each travel-start node", () => {
+    const seenNodeIds = [];
+    const result = Pure.apply.buildRoadClosureRequests({
+        proposals: [validatedRoadProposal({ direction: "BOTH" })],
+        segmentNodes: new Map([[123, { fromNodeId: 10, toNodeId: 20 }]]),
+        isNodeClosed: (nodeId) => {
+            seenNodeIds.push(nodeId);
+            return nodeId === 20;
+        },
+        isPermanent: true,
+    });
+
+    assert.deepEqual(
+        result.requests.map(({ isForward, fromNodeClosed }) => ({
+            isForward,
+            fromNodeClosed,
+        })),
+        [
+            { isForward: true, fromNodeClosed: false },
+            { isForward: false, fromNodeClosed: true },
+        ],
+    );
+    assert.deepEqual(seenNodeIds, [10, 20]);
+});
+
+test("road closure request apply overrides proposal permanence", () => {
+    const result = Pure.apply.buildRoadClosureRequests({
+        proposals: [validatedRoadProposal({ isPermanent: false })],
+        segmentNodes: { 123: { fromNodeId: 10, toNodeId: 20 } },
+        isNodeClosed: () => false,
+        isPermanent: true,
+    });
+
+    assert.equal(result.requests[0].isPermanent, true);
+});
+
+test("road closure request traffic event uses proposal fallback or explicit override", () => {
+    const proposal = validatedRoadProposal({ eventId: "proposal-event" });
+    const shared = {
+        proposals: [proposal],
+        segmentNodes: { 123: { fromNodeId: 10, toNodeId: 20 } },
+        isNodeClosed: () => false,
+        isPermanent: false,
+    };
+
+    assert.equal(
+        Pure.apply.buildRoadClosureRequests(shared).requests[0].trafficEventId,
+        "proposal-event",
+    );
+    assert.equal(
+        Pure.apply.buildRoadClosureRequests({
+            ...shared,
+            trafficEventId: "override-event",
+        }).requests[0].trafficEventId,
+        "override-event",
+    );
+    assert.equal(
+        Pure.apply.buildRoadClosureRequests({
+            ...shared,
+            trafficEventId: null,
+        }).requests[0].trafficEventId,
+        null,
+    );
+});
+
+test("road closure requests skip proposals whose segment is not loaded", () => {
+    const result = Pure.apply.buildRoadClosureRequests({
+        proposals: [validatedRoadProposal()],
+        segmentNodes: new Map(),
+        isNodeClosed: () => true,
+        isPermanent: false,
+    });
+
+    assert.deepEqual(result, {
+        requests: [],
+        skipped: [{ segmentId: 123, reason: "segment not loaded" }],
+    });
+});
+
+test("road closure request building is total for invalid top-level input", () => {
+    assert.deepEqual(Pure.apply.buildRoadClosureRequests(), { requests: [], skipped: [] });
+    assert.deepEqual(
+        Pure.apply.buildRoadClosureRequests({ proposals: "invalid" }),
+        { requests: [], skipped: [] },
     );
 });
 

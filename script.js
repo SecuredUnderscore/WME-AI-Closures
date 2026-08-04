@@ -109,6 +109,61 @@ const Pure = (() => {
         return [{ isForward: true }];
     }
 
+    function buildRoadClosureRequests(options = {}) {
+        const requests = [];
+        const skipped = [];
+        if (!options || typeof options !== "object") return { requests, skipped };
+
+        const proposals = Array.isArray(options.proposals) ? options.proposals : [];
+        const segmentNodes = options.segmentNodes;
+        const resolveNodeClosed = typeof options.isNodeClosed === "function"
+            ? options.isNodeClosed
+            : () => false;
+        const getSegmentNodes = (segmentId) => {
+            if (segmentNodes instanceof Map) return segmentNodes.get(segmentId);
+            if (segmentNodes && typeof segmentNodes === "object") {
+                return segmentNodes[segmentId];
+            }
+            return undefined;
+        };
+
+        for (const proposal of proposals) {
+            const segmentId = proposal?.segmentId;
+            const nodes = getSegmentNodes(segmentId);
+            if (!nodes || typeof nodes !== "object") {
+                skipped.push({ segmentId, reason: "segment not loaded" });
+                continue;
+            }
+            for (const unit of expandDirections(proposal)) {
+                const travelStartNodeId = unit.isForward
+                    ? nodes.fromNodeId
+                    : nodes.toNodeId;
+                let fromNodeClosed = false;
+                try {
+                    fromNodeClosed = Boolean(resolveNodeClosed(travelStartNodeId));
+                } catch (_error) {
+                    fromNodeClosed = false;
+                }
+                requests.push({
+                    description: typeof proposal?.description === "string"
+                        ? proposal.description
+                        : "",
+                    endDate: proposal?.endDate,
+                    fromNodeClosed,
+                    isForward: unit.isForward,
+                    isPermanent: options.isPermanent,
+                    segmentId,
+                    startDate: proposal?.startDate,
+                    trafficEventId: options.trafficEventId !== undefined
+                        ? options.trafficEventId
+                        : (proposal?.eventId ?? null),
+                });
+            }
+        }
+
+        return { requests, skipped };
+    }
+
     function nodeClosureModel(proposals, segmentIndex) {
         const incidentSegmentIdsByNode = new Map();
         if (!Array.isArray(proposals)) return [];
@@ -1026,6 +1081,7 @@ const Pure = (() => {
         proposalMap: Object.freeze({ geometry: proposalGeometry }),
         corridor: Object.freeze({ normalizeRoadName, resolve: resolveCorridorIntents }),
         nodes: Object.freeze({ model: nodeClosureModel }),
+        apply: Object.freeze({ buildRoadClosureRequests }),
     });
 })();
 
@@ -1214,6 +1270,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures .regenerate-warning p { margin: 0; }
             .wme-ai-closures .regenerate-actions { display: flex; gap: 6px; }
             .wme-ai-closures .apply-summary { margin: 10px 0 0; }
+            .wme-ai-closures .apply-toggle-row { align-items: center; display: flex; gap: 7px; }
+            .wme-ai-closures .apply-toggle-row input { flex: 0 0 auto; margin: 0; padding: 0; width: auto; }
             .wme-ai-closures .hint { color: #5f6368; font-size: 12px; margin: 5px 0; }
             .wme-ai-closures .warning { color: #8a4b00; font-size: 12px; margin: 5px 0; }
             .wme-ai-closures .status { margin: 10px 0; min-height: 19px; }
@@ -1469,6 +1527,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const features = [];
             const missingSegmentIds = [];
             const nodeCoordinates = new Map();
+            proposalSegmentIndex.clear();
             featureProposalIndexes.clear();
             featureSegmentMembers.clear();
             featureNodeIds.clear();
@@ -1980,11 +2039,33 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 { className: "apply-summary", "aria-live": "polite" },
                 "Ready to apply: 0 road closures across 0 corridors.",
             );
+            const applyTrafficDetectionToggle = element("input", {
+                id: "wme-ai-traffic-detection",
+                type: "checkbox",
+            });
+            const applyTrafficDetectionLabel = element("label", {
+                className: "apply-toggle-row",
+                for: "wme-ai-traffic-detection",
+            });
+            applyTrafficDetectionLabel.append(
+                applyTrafficDetectionToggle,
+                element("span", {}, "Turn off traffic detection"),
+            );
+            const applyTrafficDetectionHint = element(
+                "p",
+                { className: "hint" },
+                "When on, closures stay active until their end time even if Waze detects moving traffic. Off (default) matches WME's normal behavior.",
+            );
             const apply = element(
                 "button",
                 { type: "button", disabled: "disabled" },
-                "Apply closures (coming soon)",
+                "Apply closures",
             );
+            const applyStatus = element("p", {
+                className: "apply-status",
+                role: "status",
+                "aria-live": "polite",
+            });
 
             stage1.body.append(prompt, mapCenterHint);
             stage2.body.append(eventSelect, eventStatus, generateMte);
@@ -2000,7 +2081,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 closureMapToggle,
                 mapReview,
             );
-            stage4.body.append(applySummary, apply);
+            stage4.body.append(
+                applySummary,
+                applyTrafficDetectionLabel,
+                applyTrafficDetectionHint,
+                apply,
+                applyStatus,
+            );
             homePanel.append(stage1.stage, stage2.stage, stage3.stage, stage4.stage);
 
             settingsPanel.append(
@@ -2043,6 +2130,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 applyProgressLabel: applyProgress.label,
                 applyProgressTrack: applyProgress.track,
                 applySummary,
+                applyTrafficDetectionToggle,
+                apply,
+                applyStatus,
                 regenerateWarning,
                 regenerateMessage,
                 confirmRegenerate,
@@ -2801,6 +2891,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             ui.applyProgressTrack.setAttribute("aria-valuemax", String(roadCount));
             ui.applyProgressTrack.setAttribute("aria-valuenow", "0");
             ui.applySummary.textContent = `Ready to apply: ${roadCount} road closure(s) across ${corridorCount} corridor(s).`;
+            ui.apply.disabled = roadCount === 0;
+            ui.apply.textContent = "Apply closures";
 
             ui.closureMapToggle.disabled = roadCount === 0;
             ui.closureMapToggle.textContent = editorModeActive
@@ -3524,6 +3616,127 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             }
         }
 
+        async function runApply() {
+            if (activeValidation.proposals.length === 0) {
+                ui.applyStatus.textContent = "No proposals to apply.";
+                return;
+            }
+
+            // The proposal editor holds an editing lock (lockEditing) while open,
+            // which forces getCurrentSaveMode() to report IDLE. Release it before
+            // reading the mode so we see WME's real editability, and re-acquire if
+            // we bail out. EDITING and IDLE both proceed — Editing.save() is the
+            // real guard (it throws when saving is disabled) and is caught below.
+            releaseEditingLock();
+            const mode = sdk.Editing.getCurrentSaveMode();
+            if (mode === "SUGGESTING") {
+                ui.applyStatus.textContent = "You're in Suggestions mode — closures can't be applied. Switch WME to Editing mode and try again.";
+                if (editorModeActive) acquireEditingLock();
+                return;
+            }
+            if (mode === "DISALLOWED") {
+                ui.applyStatus.textContent = "Editing isn't allowed here — check that you have closure permissions and aren't in a read-only area.";
+                if (editorModeActive) acquireEditingLock();
+                return;
+            }
+
+            ui.apply.disabled = true;
+            ui.applyStatus.textContent = "Applying…";
+            let applySucceeded = false;
+            try {
+                const nodeModel = Pure.nodes.model(
+                    activeValidation.proposals,
+                    proposalSegmentIndex,
+                );
+                const autoClosedByNode = new Map(nodeModel.map((descriptor) => (
+                    [descriptor.nodeId, descriptor.autoClosed]
+                )));
+                const isNodeClosed = (nodeId) => nodeClosedOverrides.has(nodeId)
+                    ? nodeClosedOverrides.get(nodeId)
+                    : Boolean(autoClosedByNode.get(nodeId));
+                const { requests, skipped } = Pure.apply.buildRoadClosureRequests({
+                    proposals: activeValidation.proposals,
+                    segmentNodes: proposalSegmentIndex,
+                    isNodeClosed,
+                    isPermanent: ui.applyTrafficDetectionToggle.checked,
+                });
+
+                ui.applyProgressLabel.textContent = `Applied: 0/${requests.length}`;
+                ui.applyBar.style.width = "0%";
+                ui.applyProgressTrack.setAttribute("aria-valuemax", String(requests.length));
+                ui.applyProgressTrack.setAttribute("aria-valuenow", "0");
+
+                // Lock already released above so getCurrentSaveMode() read true.
+                let appliedCount = 0;
+                const failures = [];
+                for (const request of requests) {
+                    try {
+                        sdk.DataModel.RoadClosures.addClosure(request);
+                        appliedCount += 1;
+                        const appliedPercent = requests.length > 0
+                            ? Math.round((appliedCount / requests.length) * 100)
+                            : 0;
+                        ui.applyBar.style.width = `${appliedPercent}%`;
+                        ui.applyProgressLabel.textContent = `Applied: ${appliedCount}/${requests.length}`;
+                        ui.applyProgressTrack.setAttribute("aria-valuenow", String(appliedCount));
+                    } catch (error) {
+                        failures.push({
+                            segmentId: request.segmentId,
+                            message: error instanceof Error ? error.message : String(error),
+                        });
+                    }
+                }
+
+                let saveError = null;
+                if (appliedCount > 0) {
+                    try {
+                        await sdk.Editing.save();
+                    } catch (error) {
+                        saveError = error;
+                    }
+                }
+
+                if (saveError !== null) {
+                    const message = saveError instanceof Error
+                        ? saveError.message
+                        : String(saveError);
+                    ui.applyStatus.textContent = `Added closures but saving failed: ${message}. Nothing was saved — reload WME to discard, or fix the error and re-save.`;
+                    console.error(`${LOG} closure save failed:`, saveError);
+                    if (failures.length > 0) {
+                        console.error(`${LOG} closure application failures:`, failures);
+                    }
+                } else if (failures.length > 0) {
+                    ui.applyStatus.textContent = `Applied ${appliedCount} of ${requests.length}; ${failures.length} failed. See console for details.`;
+                    console.error(`${LOG} closure application failures:`, failures);
+                } else if (appliedCount > 0) {
+                    const skippedMessage = skipped.length > 0
+                        ? ` Skipped ${skipped.length} proposal(s) whose segments were not loaded.`
+                        : "";
+                    ui.applyStatus.textContent = `Applied ${appliedCount} closure(s) and saved.${skippedMessage}`;
+                    applySucceeded = true;
+                    exitEditorMode();
+                    activeValidation = { ok: true, proposals: [], errors: [] };
+                    nodeClosedOverrides.clear();
+                    refreshProposalReview();
+                    updateSidebarProgress();
+                } else {
+                    ui.applyStatus.textContent = skipped.length > 0
+                        ? `No closures were applied; ${skipped.length} proposal(s) were skipped because their segments were not loaded.`
+                        : "No closures were applied.";
+                }
+
+                if (!applySucceeded && editorModeActive) acquireEditingLock();
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                ui.applyStatus.textContent = `Could not apply closures: ${message}`;
+                console.error(`${LOG} closure application failed:`, error);
+                if (editorModeActive) acquireEditingLock();
+            } finally {
+                ui.apply.disabled = false;
+                if (activeValidation.proposals.length === 0) ui.apply.disabled = true;
+            }
+        }
+
         ui.generate.addEventListener("click", () => {
             const existingCount = activeValidation.proposals.length;
             if (existingCount === 0) {
@@ -3538,6 +3751,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         });
         ui.cancelRegenerate.addEventListener("click", () => {
             ui.regenerateWarning.hidden = true;
+        });
+        ui.apply.addEventListener("click", () => {
+            void runApply();
         });
 
         const style = element("style");
