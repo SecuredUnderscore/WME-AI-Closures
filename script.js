@@ -483,6 +483,17 @@ const Pure = (() => {
         return `${SCHEDULE_MONTH_LABELS[Number(match[2]) - 1]} ${match[1]}`;
     }
 
+    const WEEKDAY_LABELS = Object.freeze([
+        "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+    ]);
+
+    function weekdayLabel(value) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
+        if (!match) return "";
+        const day = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay();
+        return WEEKDAY_LABELS[day];
+    }
+
     function buildDescription({ mode, summary, reason, customText } = {}) {
         const trimmedReason = typeof reason === "string" ? reason.trim() : "";
         if (mode === "simple") return trimmedReason;
@@ -491,30 +502,46 @@ const Pure = (() => {
         }
 
         const schedule = summary && typeof summary === "object" ? summary : {};
-        const includedDays = new Set(Array.isArray(schedule.daysOfWeek)
-            ? schedule.daysOfWeek
-            : []);
-        let daysPart;
-        if (!schedule.recurring && schedule.firstDate === schedule.lastDate) {
-            daysPart = scheduleDateText(schedule.firstDate);
-        } else if (schedule.recurring) {
+        const reasonSuffix = trimmedReason ? `, ${trimmedReason}` : "";
+
+        const dateWithWeekday = (dateValue) => {
+            const label = weekdayLabel(dateValue);
+            const monthDay = scheduleDateText(dateValue);
+            if (!monthDay) return "";
+            return label ? `${label} ${monthDay}` : monthDay;
+        };
+
+        // Recurring: keep the day/time schedule; never a road name or start date.
+        if (schedule.recurring) {
+            const includedDays = new Set(Array.isArray(schedule.daysOfWeek)
+                ? schedule.daysOfWeek
+                : []);
             const isExactly = (days) => includedDays.size === days.length
                 && days.every((day) => includedDays.has(day));
+            let daysPart;
             if (isExactly(["MO", "TU", "WE", "TH", "FR"])) daysPart = "Weekdays";
             else if (isExactly(["SA", "SU"])) daysPart = "Weekends";
             else if (isExactly(SCHEDULE_DAY_ORDER)) daysPart = "Daily";
             else daysPart = scheduleDayText(schedule.daysOfWeek);
-        } else {
-            daysPart = scheduleDateText(schedule.firstDate);
+            const timePart = `${compactTime(schedule.dailyStart)}–${compactTime(schedule.dailyEnd)}`
+                + (schedule.crossesMidnight ? " (next day)" : "");
+            const untilDate = schedule.lastDate && schedule.lastDate !== schedule.firstDate
+                ? dateWithWeekday(schedule.lastDate)
+                : "";
+            const untilPart = untilDate ? ` until ${untilDate}` : "";
+            return `Closed ${daysPart} ${timePart}${untilPart}${reasonSuffix}`;
         }
-        const timePart = ` ${compactTime(schedule.dailyStart)}–${compactTime(schedule.dailyEnd)}`
-            + (schedule.crossesMidnight ? " (next day)" : "");
-        const untilPart = schedule.recurring
-            && schedule.lastDate
-            && schedule.lastDate !== schedule.firstDate
-            ? ` until ${monthYear(schedule.lastDate)}`
+
+        // One-off: the driver only needs to know when it reopens.
+        const endLocal = typeof schedule.endLocal === "string" ? schedule.endLocal : "";
+        const endDate = endLocal.slice(0, 10);
+        const endTime = endLocal.slice(11);
+        const endLabel = endDate
+            ? `${compactTime(endTime)} ${dateWithWeekday(endDate)}`.trim()
             : "";
-        return `Closed ${daysPart}${timePart}${untilPart}${trimmedReason ? `, ${trimmedReason}` : ""}`;
+        return endLabel
+            ? `Closed until ${endLabel}${reasonSuffix}`
+            : `Closed${reasonSuffix}`;
     }
 
     function summarizeSchedule(proposals) {
@@ -537,6 +564,7 @@ const Pure = (() => {
                 lastDate: proposal.startLocal?.slice(0, 10) || "",
                 crossesMidnight: (proposal.endLocal?.slice(0, 10) || "")
                     > (proposal.startLocal?.slice(0, 10) || ""),
+                endLocal: proposal.endLocal || "",
             };
             const key = hasGroup ? `group-${group.id}` : `singleton-${index}`;
             if (!grouped.has(key)) grouped.set(key, { group, proposals: [] });
@@ -604,6 +632,7 @@ const Pure = (() => {
                 firstDate: group.firstDate,
                 lastDate: group.lastDate,
                 crossesMidnight: Boolean(group.crossesMidnight),
+                endLocal: group.endLocal ?? "",
                 segmentIds,
                 segmentCount,
                 closureCount,
@@ -992,6 +1021,7 @@ const Pure = (() => {
                     firstDate: first.startLocal.slice(0, 10),
                     lastDate: last.startLocal.slice(0, 10),
                     crossesMidnight: first.endLocal.slice(0, 10) > first.startLocal.slice(0, 10),
+                    endLocal: last.endLocal,
                 };
             });
             const exceptionGroups = new Map(exceptions.map((exception) => [
@@ -1014,6 +1044,7 @@ const Pure = (() => {
                     lastDate: exception.date,
                     crossesMidnight: exception.endLocal.slice(0, 10)
                         > exception.startLocal.slice(0, 10),
+                    endLocal: exception.endLocal,
                 },
             ]));
             if (typeof intent.description !== "string" || typeof intent.isPermanent !== "boolean") {
@@ -2548,7 +2579,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                                     },
                                     required: ["daysOfWeek", "untilDate", "exceptions"],
                                 },
-                                description: { type: "string" },
+                                description: { type: "string", maxLength: 40 },
                                 isPermanent: { type: "boolean" },
                             },
                             required: [
@@ -2593,10 +2624,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 "endLocal must be later than startLocal.",
                 "startLocal and endLocal always describe the FIRST occurrence's window: its date, its daily start time, and (via start-to-end span) each occurrence's duration.",
                 "If the request repeats on a schedule (e.g. 'daily 9am-5pm Monday-Friday until Aug 31'), set recurrence.daysOfWeek to the weekdays it applies to (MO,TU,WE,TH,FR,SA,SU) and recurrence.untilDate to the last calendar date it runs, inclusive (YYYY-MM-DD). Set startLocal to the first day at the daily start time and endLocal to that same first day at the daily end time. For 'daily' with no weekday restriction include all seven days.",
-                "If the request carves out specific dates from the recurring rule (e.g. 'except Aug 27 where it is one-way eastbound', or 'except Sept 1, no closure'), list them in recurrence.exceptions. Each exception has date (YYYY-MM-DD), skip (true when there is NO closure that day), direction (FROM_TO, TO_FROM, BOTH, or null to keep the base direction), and description (a short note, or null to keep the base).",
+                "If the request carves out specific dates from the recurring rule (e.g. 'except Aug 27 where it is one-way eastbound', or 'except Sept 1, no closure'), list them in recurrence.exceptions. Each exception has date (YYYY-MM-DD), skip (true when there is NO closure that day), direction (FROM_TO, TO_FROM, BOTH, or null to keep the base direction), and description (a short Title-Case reason in five words or fewer, no road name/date, or null to keep the base).",
                 "An exception's direction names the CLOSED travel direction. If the request says a direction is 'allowed', 'open', or 'one-way <X>', close the OPPOSITE direction (e.g. 'one-way allowed eastbound' means eastbound stays open, so close the westbound direction).",
                 "Leave recurrence.exceptions as an empty array when the request has no per-date exceptions.",
                 "If the request is a single one-off closure, set recurrence to null.",
+                "The description field is a short reason for the closure — the WHY only — in five words or fewer, Title Case (e.g. \"Water Main Replacement\", \"Construction\", \"Road Repairs\", \"Vehicle Incident\", \"Parade\").",
+                "Never put the road name, cross-street names, dates, times, or travel direction in the description; the app shows those separately.",
+                "If the request does not state a reason for the closure, return an empty string for description — never guess or invent a reason.",
             ].join(" ");
 
             const requestBody = {
@@ -2669,13 +2703,14 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             ].join("-");
             const systemPrompt = [
                 "Extract one Major Traffic Event from the user's closure request.",
-                "Choose a concise event name no longer than 25 characters.",
+                "Choose an event name as short as possible while still accurately representing the event, at most 25 characters, in Title Case.",
+                "Do not put a year in the name, and never use the word \"Annual\".",
                 `Set category to exactly one of: ${MTE_CATEGORIES.join(", ")}.`,
                 `The user's current calendar date is ${today}; resolve relative dates against it.`,
                 "Return startDate and endDate in YYYY-MM-DD HH:mm format.",
                 "Dates and times are local wall-clock values at the event location, matching WME's event form; do not include a timezone or convert them to UTC.",
                 "endDate must be later than startDate.",
-                "Use a short description suitable for WME's Major Traffic Event form.",
+                "Write a short description focused only on the traffic impact for drivers; no promotional wording, no year, and do not restate the exact dates.",
             ].join(" ");
             const mteSchema = {
                 type: "object",
@@ -3248,6 +3283,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 "Keep each description concise and suitable for a WME road closure.",
                 "Return only the closures you are changing, each with its id and the full new description.",
                 `The user's current calendar date is ${today}.`,
+                "Never include the road name or cross-street names; the app shows the road directly above the description.",
+                "Keep each description short and factual — the reason and, when useful, when the road reopens.",
             ].join(" ");
             const descriptionSchema = {
                 type: "object",

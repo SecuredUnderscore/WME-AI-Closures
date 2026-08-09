@@ -561,8 +561,9 @@ test("description builder formats a descriptive single-date closure", () => {
             firstDate: "2026-08-05",
             lastDate: "2026-08-05",
             crossesMidnight: false,
+            endLocal: "2026-08-05 15:00",
         },
-    }), "Closed Aug 5 7:00am–3:00pm, Road Repairs");
+    }), "Closed until 3:00pm Wed Aug 5, Road Repairs");
 });
 
 test("description builder formats weekdays with the recurring end month", () => {
@@ -578,7 +579,7 @@ test("description builder formats weekdays with the recurring end month", () => 
             lastDate: "2027-09-24",
             crossesMidnight: false,
         },
-    }), "Closed Weekdays 7:00am–3:00pm until Sep 2027, Road Repairs");
+    }), "Closed Weekdays 7:00am–3:00pm until Fri Sep 24, Road Repairs");
 });
 
 test("description builder special-cases weekends and daily schedules", () => {
@@ -594,12 +595,12 @@ test("description builder special-cases weekends and daily schedules", () => {
         mode: "descriptive",
         reason: "Festival",
         summary: { ...shared, daysOfWeek: ["SA", "SU"] },
-    }), "Closed Weekends 9:00am–5:00pm until Aug 2026, Festival");
+    }), "Closed Weekends 9:00am–5:00pm until Mon Aug 31, Festival");
     assert.equal(Pure.description.build({
         mode: "descriptive",
         reason: "Festival",
         summary: { ...shared, daysOfWeek: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"] },
-    }), "Closed Daily 9:00am–5:00pm until Aug 2026, Festival");
+    }), "Closed Daily 9:00am–5:00pm until Mon Aug 31, Festival");
 });
 
 test("description builder marks overnight schedules and omits an empty reason", () => {
@@ -615,7 +616,7 @@ test("description builder marks overnight schedules and omits an empty reason", 
             lastDate: "2026-08-17",
             crossesMidnight: true,
         },
-    }), "Closed Mon, Wed 10:00pm–6:00am (next day) until Aug 2026, Night work");
+    }), "Closed Mon, Wed 10:00pm–6:00am (next day) until Mon Aug 17, Night work");
     assert.equal(Pure.description.build({
         mode: "descriptive",
         reason: "  ",
@@ -627,8 +628,9 @@ test("description builder marks overnight schedules and omits an empty reason", 
             firstDate: "2026-08-05",
             lastDate: "2026-08-05",
             crossesMidnight: false,
+            endLocal: "2026-08-05 15:00",
         },
-    }), "Closed Aug 5 7:00am–3:00pm");
+    }), "Closed until 3:00pm Wed Aug 5");
 });
 
 test("proposal schema rejects ids outside the allowlist", () => {
