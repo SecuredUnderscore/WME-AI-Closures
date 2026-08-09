@@ -393,6 +393,44 @@ const Pure = (() => {
         return { windows, exceptions, runs, error: null };
     }
 
+    // A recurrence that covers all seven weekdays with a full-day (00:00-23:59)
+    // window is a continuous closure, not a repeating one — the road never
+    // reopens. Collapse it to a single closure spanning the whole date range so
+    // the user sees one uninterrupted closure instead of N daily closures with a
+    // one-minute reopen gap each midnight. Returns the (possibly rewritten)
+    // { startLocal, endLocal, recurrence } triple; anything not matching the
+    // pattern passes through untouched.
+    const ALL_WEEKDAYS = Object.freeze(["MO", "TU", "WE", "TH", "FR", "SA", "SU"]);
+    function collapseContinuousRecurrence(startLocal, endLocal, recurrence) {
+        if (!recurrence || !Array.isArray(recurrence.daysOfWeek)) {
+            return { startLocal, endLocal, recurrence: recurrence ?? null };
+        }
+        // Do not collapse when specific days are skipped — those gaps are real.
+        if (Array.isArray(recurrence.exceptions) && recurrence.exceptions.length > 0) {
+            return { startLocal, endLocal, recurrence };
+        }
+        const days = new Set(recurrence.daysOfWeek);
+        const coversEveryDay = ALL_WEEKDAYS.every((day) => days.has(day));
+        if (!coversEveryDay) {
+            return { startLocal, endLocal, recurrence };
+        }
+        const startDate = startLocal.slice(0, 10);
+        const startTime = startLocal.slice(11);
+        const endDate = endLocal.slice(0, 10);
+        const endTime = endLocal.slice(11);
+        const isFullDayWindow = startTime === "00:00"
+            && endTime === "23:59"
+            && startDate === endDate;
+        if (!isFullDayWindow || typeof recurrence.untilDate !== "string") {
+            return { startLocal, endLocal, recurrence };
+        }
+        return {
+            startLocal: `${startDate} 00:00`,
+            endLocal: `${recurrence.untilDate} 23:59`,
+            recurrence: null,
+        };
+    }
+
     const SCHEDULE_DAY_ORDER = Object.freeze(["MO", "TU", "WE", "TH", "FR", "SA", "SU"]);
     const SCHEDULE_DAY_LABELS = Object.freeze({
         MO: "Mon", TU: "Tue", WE: "Wed", TH: "Thu", FR: "Fri", SA: "Sat", SU: "Sun",
@@ -824,10 +862,15 @@ const Pure = (() => {
                 errors.push(`${prefix}: direction must be FROM_TO, TO_FROM, or BOTH.`);
                 return;
             }
-            const scheduleResult = expandSchedule(
+            const collapsed = collapseContinuousRecurrence(
                 intent.startLocal,
                 intent.endLocal,
                 intent.recurrence ?? null,
+            );
+            const scheduleResult = expandSchedule(
+                collapsed.startLocal,
+                collapsed.endLocal,
+                collapsed.recurrence,
             );
             if (scheduleResult.error) {
                 errors.push(`${prefix}: ${scheduleResult.error}`);
@@ -845,8 +888,8 @@ const Pure = (() => {
                     roadName: intent.roadName ?? null,
                     fromCrossStreet: intent.fromCrossStreet ?? null,
                     toCrossStreet: intent.toCrossStreet ?? null,
-                    recurring: (intent.recurrence ?? null) !== null,
-                    daysOfWeek: intent.recurrence?.daysOfWeek ?? null,
+                    recurring: collapsed.recurrence !== null,
+                    daysOfWeek: collapsed.recurrence?.daysOfWeek ?? null,
                     dailyStart: first.startLocal.slice(11),
                     dailyEnd: first.endLocal.slice(11),
                     firstDate: first.startLocal.slice(0, 10),
@@ -1076,7 +1119,11 @@ const Pure = (() => {
         proposalSchema: Object.freeze({ validate: validateProposals }),
         directionMap: Object.freeze({ label: directionLabel, expandDirections }),
         wmeTime: Object.freeze({ parseLocalDateTime, formatLocalDateTime }),
-        schedule: Object.freeze({ expand: expandSchedule, summarize: summarizeSchedule }),
+        schedule: Object.freeze({
+            expand: expandSchedule,
+            summarize: summarizeSchedule,
+            collapseContinuous: collapseContinuousRecurrence,
+        }),
         description: Object.freeze({ build: buildDescription }),
         proposalMap: Object.freeze({ geometry: proposalGeometry }),
         corridor: Object.freeze({ normalizeRoadName, resolve: resolveCorridorIntents }),
@@ -1127,7 +1174,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         const STORAGE_KEY_DESC_MODE = "wme-ai-closures.description-mode";
         const STORAGE_KEY_CUSTOM_TEXTS = "wme-ai-closures.custom-descriptions";
         const PROPOSAL_LAYER = "wme-ai-closures-proposals";
-        const MODELS = new Set(["gpt-4.1-mini", "gpt-4.1-nano"]);
+        const MODELS = new Set(["gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano"]);
         let editorModeActive = false;
         let editorProposalTab = "valid";
         const expandedCorridorIds = new Set();
@@ -1163,6 +1210,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             "SUMMIT",
             "UNPLANNED_DISRUPTION",
         ];
+        const generatedMteRecords = [];
+        let latestClosureEvents = [];
+        let cachedMteClass = null;
+        let cachedCreateObjectLegacy = null;
 
         function loadCustomTexts() {
             try {
@@ -1238,6 +1289,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             .wme-ai-closures button { background: #1769e0; border: 0; border-radius: 4px; color: white; cursor: pointer; margin-top: 10px; padding: 8px 11px; }
             .wme-ai-closures button:disabled { cursor: wait; opacity: .6; }
             .wme-ai-closures .secondary { background: #5f6368; }
+            .wme-ai-closures .use-generated-mte { background: #188038; display: block; }
+            .wme-ai-closures .use-generated-mte[hidden] { display: none; }
             .wme-ai-closures .tab-bar { border-bottom: 1px solid #d5d9df; display: flex; gap: 4px; margin-bottom: 12px; }
             .wme-ai-closures .tab-button { background: transparent; border-bottom: 3px solid transparent; border-radius: 0; color: #5f6368; flex: 1; font-weight: 600; margin: 0; }
             .wme-ai-closures .tab-button.active { border-bottom-color: #1769e0; color: #1769e0; }
@@ -1770,11 +1823,46 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 role: "status",
                 "aria-live": "polite",
             });
+            const useGeneratedMte = element("button", {
+                type: "button",
+                className: "use-generated-mte",
+            });
+            useGeneratedMte.hidden = true;
+            let generatedMteMatch = null;
+            const updateGeneratedMteButton = (events) => {
+                generatedMteMatch = null;
+                for (let index = generatedMteRecords.length - 1; index >= 0; index -= 1) {
+                    const record = generatedMteRecords[index];
+                    if (record.used) continue;
+                    const event = events.find((candidate) => (
+                        eventName(candidate) === record.name
+                        && !record.existingEventIds.has(String(candidate.id))
+                    ));
+                    if (!event) continue;
+                    generatedMteMatch = { event, record };
+                    break;
+                }
+                useGeneratedMte.hidden = generatedMteMatch === null;
+                useGeneratedMte.textContent = generatedMteMatch === null
+                    ? ""
+                    : `Use ${generatedMteMatch.record.name}`;
+            };
+            useGeneratedMte.addEventListener("click", () => {
+                if (generatedMteMatch === null) return;
+                eventSelect.value = String(generatedMteMatch.event.id);
+                generatedMteMatch.record.used = true;
+                eventSelect.dispatchEvent(new Event("change", { bubbles: true }));
+                eventStatus.textContent = `Selected ${generatedMteMatch.record.name}.`;
+                generatedMteMatch = null;
+                useGeneratedMte.hidden = true;
+            });
             const refreshEvents = async () => {
                 eventStatus.textContent = "Loading nearby events…";
                 try {
                     const latest = await loadClosureEvents();
+                    latestClosureEvents = latest;
                     fillEventOptions(eventSelect, latest);
+                    updateGeneratedMteButton(latest);
                     updateSidebarProgress();
                     eventStatus.textContent = latest.length > 0
                         ? `${latest.length} nearby event(s) loaded.`
@@ -1811,6 +1899,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const modelSelect = element("select", { id: "wme-ai-model" });
             modelSelect.append(
                 element("option", { value: "gpt-4.1-mini" }, "gpt-4.1-mini (default)"),
+                element("option", { value: "gpt-4.1" }, "gpt-4.1 (most accurate)"),
                 element("option", { value: "gpt-4.1-nano" }, "gpt-4.1-nano"),
             );
             const storedModel = GM_getValue(STORAGE_KEY_MODEL, "gpt-4.1-mini");
@@ -2031,8 +2120,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
             const generateMte = element(
                 "button",
-                { type: "button", disabled: "disabled" },
-                "Generate MTE (coming soon)",
+                { type: "button" },
+                "Generate MTE",
             );
             const applySummary = element(
                 "p",
@@ -2068,7 +2157,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             });
 
             stage1.body.append(prompt, mapCenterHint);
-            stage2.body.append(eventSelect, eventStatus, generateMte);
+            stage2.body.append(eventSelect, eventStatus, useGeneratedMte, generateMte);
             stage3.body.append(
                 descModeLabel,
                 descModeRow,
@@ -2112,6 +2201,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 root,
                 prompt,
                 eventSelect,
+                eventStatus,
+                generateMte,
                 keyInput,
                 modelSelect,
                 descModeSelect,
@@ -2378,6 +2469,456 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             });
         }
 
+        function callOpenAIMte(prompt, model, key) {
+            const now = new Date();
+            const today = [
+                String(now.getFullYear()).padStart(4, "0"),
+                String(now.getMonth() + 1).padStart(2, "0"),
+                String(now.getDate()).padStart(2, "0"),
+            ].join("-");
+            const systemPrompt = [
+                "Extract one Major Traffic Event from the user's closure request.",
+                "Choose a concise event name no longer than 25 characters.",
+                `Set category to exactly one of: ${MTE_CATEGORIES.join(", ")}.`,
+                `The user's current calendar date is ${today}; resolve relative dates against it.`,
+                "Return startDate and endDate in YYYY-MM-DD HH:mm format.",
+                "Dates and times are local wall-clock values at the event location, matching WME's event form; do not include a timezone or convert them to UTC.",
+                "endDate must be later than startDate.",
+                "Use a short description suitable for WME's Major Traffic Event form.",
+            ].join(" ");
+            const mteSchema = {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                    name: { type: "string", maxLength: 25 },
+                    category: { type: "string", enum: MTE_CATEGORIES },
+                    startDate: {
+                        type: "string",
+                        pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$",
+                    },
+                    endDate: {
+                        type: "string",
+                        pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$",
+                    },
+                    description: { type: "string" },
+                },
+                required: ["name", "category", "startDate", "endDate", "description"],
+            };
+            const requestBody = {
+                model,
+                temperature: 0,
+                messages: [
+                    { role: "system", content: systemPrompt },
+                    { role: "user", content: `Closure request:\n${prompt}` },
+                ],
+                response_format: {
+                    type: "json_schema",
+                    json_schema: {
+                        name: "major_traffic_event",
+                        strict: true,
+                        schema: mteSchema,
+                    },
+                },
+            };
+
+            return new Promise((resolve, reject) => {
+                GM_xmlhttpRequest({
+                    method: "POST",
+                    url: "https://api.openai.com/v1/chat/completions",
+                    headers: {
+                        Authorization: `Bearer ${key}`,
+                        "Content-Type": "application/json",
+                    },
+                    data: JSON.stringify(requestBody),
+                    timeout: 60000,
+                    onload(response) {
+                        if (response.status < 200 || response.status >= 300) {
+                            let detail = response.responseText || "";
+                            try {
+                                const parsedError = JSON.parse(response.responseText);
+                                detail = parsedError?.error?.message || detail;
+                            } catch (_ignore) { /* keep raw text */ }
+                            console.error(`${LOG} OpenAI HTTP ${response.status} body:`, response.responseText);
+                            reject(new Error(`OpenAI request failed with HTTP ${response.status}: ${detail.slice(0, 500)}`));
+                            return;
+                        }
+                        try {
+                            const body = JSON.parse(response.responseText);
+                            const content = body.choices?.[0]?.message?.content;
+                            const parsed = JSON.parse(content);
+                            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+                                || typeof parsed.name !== "string"
+                                || typeof parsed.category !== "string"
+                                || !MTE_CATEGORIES.includes(parsed.category)
+                                || typeof parsed.startDate !== "string"
+                                || typeof parsed.endDate !== "string"
+                                || typeof parsed.description !== "string") {
+                                throw new Error("The structured response did not contain valid MTE metadata.");
+                            }
+                            resolve(parsed);
+                        } catch (error) {
+                            reject(new Error(`Could not read the structured OpenAI response: ${error.message}`));
+                        }
+                    },
+                    onerror() {
+                        reject(new Error("The OpenAI request failed before a response was received."));
+                    },
+                    ontimeout() {
+                        reject(new Error("The OpenAI request timed out."));
+                    },
+                });
+            });
+        }
+
+        function normalizeMteMetadata(rawMetadata) {
+            const sourceName = rawMetadata.name.trim();
+            if (!sourceName) throw new Error("OpenAI returned an empty MTE name.");
+            const name = sourceName.slice(0, 25);
+            if (!MTE_CATEGORIES.includes(rawMetadata.category)) {
+                throw new Error(`OpenAI returned an unsupported MTE category: ${rawMetadata.category}.`);
+            }
+            let startMs;
+            let endMs;
+            try {
+                startMs = Pure.wmeTime.parseLocalDateTime(rawMetadata.startDate);
+            } catch (error) {
+                throw new Error(`MTE startDate ${error.message}.`);
+            }
+            try {
+                endMs = Pure.wmeTime.parseLocalDateTime(rawMetadata.endDate);
+            } catch (error) {
+                throw new Error(`MTE endDate ${error.message}.`);
+            }
+            if (endMs <= startMs) throw new Error("MTE endDate must be later than startDate.");
+            return {
+                metadata: {
+                    name,
+                    category: rawMetadata.category,
+                    startDate: rawMetadata.startDate,
+                    endDate: rawMetadata.endDate,
+                    description: rawMetadata.description,
+                },
+                originalName: sourceName,
+                nameWasTruncated: sourceName.length > 25,
+            };
+        }
+
+        function internalMteError(operation, error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            return new Error(`Could not ${operation}: ${detail}`);
+        }
+
+        function sleep(ms) {
+            return new Promise((resolve) => setTimeout(resolve, ms));
+        }
+
+        function queryNativeCreateEventButton() {
+            // The button lives in WME's Events (MTES) list view. Prefer the stable
+            // class selector; fall back to a wz-button/button whose visible text is
+            // exactly "Create event" / "Add event".
+            const byClass = document.querySelector("wz-button.mte-add-button, wz-button.add-mte");
+            if (byClass) return byClass;
+            return [...document.querySelectorAll("wz-button, button, [role='button']")]
+                .find((button) => {
+                    const text = (button.textContent || "").trim().replace(/\s+/g, " ").toLowerCase();
+                    const label = (button.getAttribute?.("label") || "").trim().toLowerCase();
+                    return text === "create event" || text === "add event"
+                        || label === "create event" || label === "add event";
+                }) || null;
+        }
+
+        function isNativeButtonDisabled(button) {
+            return button.disabled === true
+                || button.getAttribute?.("aria-disabled") === "true"
+                || (button.hasAttribute?.("disabled")
+                    && button.getAttribute?.("disabled") !== "false");
+        }
+
+        // The native "Create event" button is only mounted while WME's Events tab
+        // (the MTES sidebar pane) is the active tab. We run from our own script tab,
+        // so open the Events tab first, then wait for the list view + button to mount.
+        async function ensureNativeCreateEventButton() {
+            let button = queryNativeCreateEventButton();
+            if (!button) {
+                const eventsTab = document.querySelector('wz-navigation-item[data-for="mtes"]');
+                if (!eventsTab) {
+                    throw new Error(
+                        'Could not find WME\'s Events sidebar tab (wz-navigation-item[data-for="mtes"]). '
+                        + "Open the native Events tab once, then try again.",
+                    );
+                }
+                // wz-navigation-item's real clickable is <button class="navigation-button">
+                // inside its shadow root; a host-level click never reaches the handler.
+                const clickTarget = eventsTab.shadowRoot?.querySelector("button.navigation-button")
+                    || eventsTab.shadowRoot?.querySelector("button, [role='button']")
+                    || eventsTab.firstElementChild
+                    || eventsTab;
+                try {
+                    clickTarget.click();
+                } catch (error) {
+                    throw internalMteError("open WME's native Events tab", error);
+                }
+                // React renders the pane asynchronously; poll up to ~3s.
+                for (let i = 0; i < 60 && !button; i += 1) {
+                    await sleep(50);
+                    button = queryNativeCreateEventButton();
+                }
+            }
+            if (!button) {
+                throw new Error(
+                    "WME's native Create event button did not appear after opening the Events tab. "
+                    + 'Open the Events tab manually, confirm the "Create event" button is visible, then try again.',
+                );
+            }
+            if (isNativeButtonDisabled(button)) {
+                throw new Error("WME's native Create event button is disabled for this account or editor state.");
+            }
+            return button;
+        }
+
+        // Positively identify an action as a blank/new MTE create action, so we only
+        // ever undo something we own — never a foreign edit that happens to sit on the
+        // undo stack. Identity is by type (CreateObjectLegacy carrying a
+        // MajorTrafficEvent), never by stack position or length.
+        function isMteCreateAction(action) {
+            try {
+                if (!action || action.constructor?.name !== "CreateObjectLegacy") return false;
+                if (typeof action.getObject !== "function") return false;
+                const object = action.getObject();
+                return !!object && object.constructor?.name === "MajorTrafficEvent";
+            } catch (_error) {
+                return false;
+            }
+        }
+
+        function undoOwnedAction(actionManager, ownedAction) {
+            const undoStack = actionManager._undoStack;
+            if (!Array.isArray(undoStack)) {
+                throw new Error("actionManager._undoStack is unavailable");
+            }
+            if (undoStack[undoStack.length - 1] !== ownedAction) {
+                throw new Error("it is no longer the newest undo action (another edit intervened)");
+            }
+            if (typeof actionManager.undo !== "function") {
+                throw new Error("actionManager.undo is unavailable");
+            }
+            actionManager.undo();
+            const afterStack = actionManager._undoStack;
+            if (Array.isArray(afterStack) && afterStack[afterStack.length - 1] === ownedAction) {
+                throw new Error("actionManager.undo did not remove the action");
+            }
+            // A normal undo pushes the creation into redo history, where a later redo
+            // could re-add it. Warn so a stray MTE can't silently reappear.
+            const redoStack = actionManager._redoStack;
+            if (Array.isArray(redoStack) && redoStack.includes(ownedAction)) {
+                console.warn(`${LOG} rolled-back MTE remains in WME's redo history; a redo would re-add it.`);
+            }
+        }
+
+        function undoPrimedMte(actionManager, primedAction) {
+            try {
+                undoOwnedAction(actionManager, primedAction);
+            } catch (error) {
+                throw internalMteError(
+                    "undo the blank native MTE; discard the leftover unsaved event manually before continuing",
+                    error,
+                );
+            }
+        }
+
+        function rollbackInjectedMte(actionManager, createAction) {
+            try {
+                undoOwnedAction(actionManager, createAction);
+            } catch (error) {
+                throw internalMteError("roll back the generated MTE after the native form failed to open", error);
+            }
+        }
+
+        async function injectMajorTrafficEvent(metadata) {
+            let wme;
+            try {
+                wme = pageWindow.W;
+                if (!wme) throw new Error("pageWindow.W is unavailable");
+            } catch (error) {
+                throw internalMteError("access WME's page-window internals", error);
+            }
+
+            let actionManager;
+            try {
+                actionManager = wme.model?.actionManager;
+                if (!actionManager || typeof actionManager.add !== "function") {
+                    throw new Error("W.model.actionManager.add is unavailable");
+                }
+            } catch (error) {
+                throw internalMteError("access W.model.actionManager", error);
+            }
+
+            let requestMteShow;
+            try {
+                const commands = wme.commands;
+                if (!commands || typeof commands.request !== "function") {
+                    throw new Error("W.commands.request is unavailable");
+                }
+                requestMteShow = (mteId) => commands.request("mtes:show", mteId);
+            } catch (error) {
+                throw internalMteError("access W.commands.request for the native MTE form", error);
+            }
+
+            let MteClass = cachedMteClass;
+            let CreateObjectLegacy = cachedCreateObjectLegacy;
+            if (!MteClass) {
+                try {
+                    const repository = wme.model?.majorTrafficEvents;
+                    if (!repository || typeof repository.getObjectArray !== "function") {
+                        throw new Error("W.model.majorTrafficEvents.getObjectArray is unavailable");
+                    }
+                    const existingMtes = repository.getObjectArray();
+                    if (!Array.isArray(existingMtes)) {
+                        throw new Error("majorTrafficEvents.getObjectArray did not return an array");
+                    }
+                    MteClass = existingMtes[0]?.constructor || null;
+                } catch (error) {
+                    throw internalMteError("capture MajorTrafficEvent from WME's live repository", error);
+                }
+            }
+
+            if (!MteClass || !CreateObjectLegacy) {
+                const addButton = await ensureNativeCreateEventButton();
+                let preClickTop;
+                try {
+                    const undoStack = actionManager._undoStack;
+                    if (!Array.isArray(undoStack)) {
+                        throw new Error("actionManager._undoStack is unavailable");
+                    }
+                    // Snapshot the current top so we can positively identify the NEW
+                    // blank-MTE action by type below — never by stack length. A foreign
+                    // action arriving during the poll must not be mistaken for ours.
+                    preClickTop = undoStack.length ? undoStack[undoStack.length - 1] : null;
+                } catch (error) {
+                    throw internalMteError("read the undo stack before priming MTE creation", error);
+                }
+
+                try {
+                    addButton.click();
+                } catch (error) {
+                    throw internalMteError("click WME's native Create event button", error);
+                }
+
+                let primedAction = null;
+                try {
+                    // WME's React handler pushes the create action asynchronously; poll up
+                    // to ~3s for a NEW MajorTrafficEvent create action to appear at the top
+                    // of the stack. We only ever act on an action we positively own; if a
+                    // different edit lands on top instead, we abort without touching it.
+                    for (let i = 0; i < 60; i += 1) {
+                        const stack = actionManager._undoStack;
+                        const top = Array.isArray(stack) && stack.length
+                            ? stack[stack.length - 1]
+                            : null;
+                        if (top && top !== preClickTop && isMteCreateAction(top)) {
+                            primedAction = top;
+                            break;
+                        }
+                        await sleep(50);
+                    }
+                    if (!primedAction) {
+                        throw new Error(
+                            "WME's native create action did not settle at the top of the undo stack "
+                            + "(another edit may have intervened). If WME shows a blank event, discard it manually.",
+                        );
+                    }
+                } catch (error) {
+                    throw internalMteError(
+                        "capture the native create action; if WME shows a blank event, discard it before retrying",
+                        error,
+                    );
+                }
+
+                let captureError = null;
+                try {
+                    CreateObjectLegacy = primedAction.constructor;
+                    if (typeof CreateObjectLegacy !== "function"
+                        || CreateObjectLegacy.name !== "CreateObjectLegacy") {
+                        throw new Error(`expected CreateObjectLegacy, received ${CreateObjectLegacy?.name || "an unnamed class"}`);
+                    }
+                    if (typeof primedAction.getObject !== "function") {
+                        throw new Error("CreateObjectLegacy.getObject is unavailable");
+                    }
+                    const primedMte = primedAction.getObject();
+                    if (!primedMte) throw new Error("CreateObjectLegacy.getObject returned no MTE");
+                    MteClass = MteClass || primedMte.constructor;
+                    if (typeof MteClass !== "function" || MteClass.name !== "MajorTrafficEvent") {
+                        throw new Error(`expected MajorTrafficEvent, received ${MteClass?.name || "an unnamed class"}`);
+                    }
+                } catch (error) {
+                    captureError = internalMteError("capture the verified MTE creation classes", error);
+                }
+
+                undoPrimedMte(actionManager, primedAction);
+                if (captureError) throw captureError;
+                cachedCreateObjectLegacy = CreateObjectLegacy;
+                cachedMteClass = MteClass;
+            }
+
+            try {
+                if (typeof MteClass !== "function" || MteClass.name !== "MajorTrafficEvent") {
+                    throw new Error("MajorTrafficEvent was not captured");
+                }
+                if (typeof CreateObjectLegacy !== "function"
+                    || CreateObjectLegacy.name !== "CreateObjectLegacy") {
+                    throw new Error("CreateObjectLegacy was not captured");
+                }
+            } catch (error) {
+                throw internalMteError("validate the cached WME MTE classes", error);
+            }
+
+            let mte;
+            try {
+                mte = new MteClass({
+                    names: [{ locale: "en", value: metadata.name }],
+                    descriptions: [{ locale: "en", value: metadata.description }],
+                    category: metadata.category,
+                    startDate: metadata.startDate,
+                    endDate: metadata.endDate,
+                    lockRank: 2,
+                });
+            } catch (error) {
+                throw internalMteError("construct the pre-filled MajorTrafficEvent", error);
+            }
+
+            let createAction;
+            try {
+                createAction = new CreateObjectLegacy(mte);
+            } catch (error) {
+                throw internalMteError("construct CreateObjectLegacy for the pre-filled MTE", error);
+            }
+            try {
+                actionManager.add(createAction);
+            } catch (error) {
+                throw internalMteError("add the pre-filled MTE to WME's action manager", error);
+            }
+
+            let mteId;
+            try {
+                if (typeof mte.getID !== "function") throw new Error("MajorTrafficEvent.getID is unavailable");
+                mteId = mte.getID();
+                await Promise.resolve(requestMteShow(mteId));
+            } catch (error) {
+                try {
+                    rollbackInjectedMte(actionManager, createAction);
+                } catch (rollbackError) {
+                    throw new Error(
+                        `${internalMteError("open the generated MTE in WME's native form", error).message} `
+                        + `${rollbackError.message} Reload WME to discard any leftover unsaved MTE.`,
+                    );
+                }
+                throw new Error(
+                    `${internalMteError("open the generated MTE in WME's native form", error).message} The generated edit was rolled back.`,
+                );
+            }
+            return mte;
+        }
+
         function callOpenAIAttributes(instruction, model, key) {
             const now = new Date();
             const today = [
@@ -2393,7 +2934,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 "Return startLocal and endLocal in YYYY-MM-DD HH:mm format.",
                 "endLocal must be later than startLocal.",
                 "startLocal and endLocal always describe the FIRST occurrence's window: its date, its daily start time, and (via start-to-end span) each occurrence's duration.",
-                "If the request repeats on a schedule (e.g. 'daily 9am-5pm Monday-Friday until Aug 31'), set recurrence.daysOfWeek to the weekdays it applies to (MO,TU,WE,TH,FR,SA,SU) and recurrence.untilDate to the last calendar date it runs, inclusive (YYYY-MM-DD). Set startLocal to the first day at the daily start time and endLocal to that same first day at the daily end time. For 'daily' with no weekday restriction include all seven days.",
+                "Distinguish a CONTINUOUS closure from a RECURRING one. A continuous closure means the road stays shut the entire time without reopening (e.g. 'closed all day every day from Aug 17 to Aug 28', 'closed 24/7 for two weeks'). Model it as a SINGLE closure with recurrence = null: startLocal = first date at 00:00, endLocal = last date at 23:59. Do NOT use recurrence for a continuous closure.",
+                "Only use recurrence when the road REOPENS between occurrences (e.g. 'closed 9am-5pm each weekday, open evenings and weekends'). Then set recurrence.daysOfWeek to the weekdays it applies to (MO,TU,WE,TH,FR,SA,SU), recurrence.untilDate to the last calendar date it runs inclusive (YYYY-MM-DD), startLocal to the first day at the daily start time, and endLocal to that same first day at the daily end time.",
+                "Weekday names attached to a specific calendar date (e.g. 'Mon Aug 17', 'until Fri Aug 28') are just labels for those dates, NOT a weekday filter. 'Every day' or 'daily' means all seven days unless the user explicitly names specific weekdays as a repeating pattern.",
                 "If the request is a single one-off closure, set recurrence to null.",
                 "Set isPermanent to false unless the user explicitly describes a permanent closure.",
                 "Use a short description suitable for a WME road closure.",
@@ -3073,6 +3616,14 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     ui.modelSelect.value,
                     key,
                 );
+                const normalized = Pure.schedule.collapseContinuous(
+                    attributes.startLocal,
+                    attributes.endLocal,
+                    attributes.recurrence ?? null,
+                );
+                attributes.startLocal = normalized.startLocal;
+                attributes.endLocal = normalized.endLocal;
+                attributes.recurrence = normalized.recurrence;
                 const scheduleResult = Pure.schedule.expand(
                     attributes.startLocal,
                     attributes.endLocal,
@@ -3512,6 +4063,57 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             ctrlDown = false;
         });
 
+        async function runMteGeneration() {
+            const prompt = ui.prompt.value.trim();
+            const key = ui.keyInput.value.trim();
+            if (!prompt) {
+                ui.eventStatus.textContent = "Enter a closure request first.";
+                return;
+            }
+            if (!key) {
+                ui.eventStatus.textContent = "Enter an OpenAI API key. Saving it is optional.";
+                return;
+            }
+
+            const existingEventIds = new Set(latestClosureEvents.map((event) => String(event.id)));
+            ui.generateMte.disabled = true;
+            ui.eventStatus.textContent = "Generating MTE details with OpenAI…";
+            try {
+                const rawMetadata = await callOpenAIMte(
+                    prompt,
+                    ui.modelSelect.value,
+                    key,
+                );
+                const normalized = normalizeMteMetadata(rawMetadata);
+                if (normalized.nameWasTruncated) {
+                    console.warn(
+                        `${LOG} generated MTE name exceeded WME's 25-character cap; truncated`,
+                        { original: normalized.originalName, name: normalized.metadata.name },
+                    );
+                    ui.eventStatus.textContent = `MTE name was truncated to “${normalized.metadata.name}”. Opening WME's native event form…`;
+                } else {
+                    ui.eventStatus.textContent = "Opening WME's native event form…";
+                }
+
+                await injectMajorTrafficEvent(normalized.metadata);
+                generatedMteRecords.push({
+                    name: normalized.metadata.name,
+                    existingEventIds,
+                    used: false,
+                });
+                const truncationNotice = normalized.nameWasTruncated
+                    ? ` The name was truncated to “${normalized.metadata.name}” to meet WME's 25-character limit.`
+                    : "";
+                ui.eventStatus.textContent = `Generated unsaved MTE “${normalized.metadata.name}”. Draw its impact area, optionally add a website, and save it with WME's native Save.${truncationNotice} Return here and focus the event dropdown to refresh it.`;
+            } catch (error) {
+                const message = error instanceof Error ? error.message : "MTE generation failed.";
+                ui.eventStatus.textContent = message;
+                console.error(`${LOG} MTE generation failed:`, error);
+            } finally {
+                ui.generateMte.disabled = false;
+            }
+        }
+
         async function runGeneration() {
             const prompt = ui.prompt.value.trim();
             const key = ui.keyInput.value.trim();
@@ -3752,6 +4354,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         ui.cancelRegenerate.addEventListener("click", () => {
             ui.regenerateWarning.hidden = true;
         });
+        ui.generateMte.addEventListener("click", () => {
+            void runMteGeneration();
+        });
         ui.apply.addEventListener("click", () => {
             void runApply();
         });
@@ -3773,12 +4378,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         updateSidebarProgress();
         void ui.refreshEvents();
     })().catch((error) => {
-        const message = error instanceof Error ? error.message : "Unknown initialization error";
         console.error(`${LOG} could not start:`, error);
-        const notice = document.createElement("div");
-        notice.textContent = `WME AI Closures could not start: ${message} (see console for details)`;
-        notice.style.cssText = "background:#a12622;color:white;padding:8px;position:fixed;right:10px;top:70px;z-index:10000";
-        document.body.append(notice);
     });
 }
 
