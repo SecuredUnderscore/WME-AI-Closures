@@ -577,12 +577,26 @@ const Pure = (() => {
             const occurrenceCount = segmentCount > 0 && closureCount % segmentCount === 0
                 ? closureCount / segmentCount
                 : closureCount;
+            const roadNameFuzzy = group.roadNameFuzzy ?? null;
+            const fromCrossStreetFuzzy = group.fromCrossStreetFuzzy ?? null;
+            const toCrossStreetFuzzy = group.toCrossStreetFuzzy ?? null;
+            const fuzzyBadges = [roadNameFuzzy, fromCrossStreetFuzzy, toCrossStreetFuzzy]
+                .filter(Boolean)
+                .map(({ query, matched }) => (
+                    typeof matched === "string" && matched.length > 0
+                        ? `≈ ${query} → ${matched}`
+                        : `≈ ${query} (fuzzy match)`
+                ));
             return {
                 groupId: group.id,
                 corridorId: group.corridorId ?? group.id,
                 roadName: group.roadName ?? null,
                 fromCrossStreet: group.fromCrossStreet ?? null,
                 toCrossStreet: group.toCrossStreet ?? null,
+                roadNameFuzzy,
+                fromCrossStreetFuzzy,
+                toCrossStreetFuzzy,
+                fuzzyBadges,
                 recurring: Boolean(group.recurring),
                 daysOfWeek: group.daysOfWeek ?? null,
                 dailyStart: group.dailyStart,
@@ -680,6 +694,27 @@ const Pure = (() => {
         square: "sq", street: "st", terrace: "ter", trail: "trl", west: "w",
     });
 
+    const ORDINAL_WORD_TO_DIGIT = Object.freeze({
+        first: "1st", second: "2nd", third: "3rd", fourth: "4th", fifth: "5th",
+        sixth: "6th", seventh: "7th", eighth: "8th", ninth: "9th", tenth: "10th",
+        eleventh: "11th", twelfth: "12th", thirteenth: "13th", fourteenth: "14th",
+        fifteenth: "15th", sixteenth: "16th", seventeenth: "17th",
+        eighteenth: "18th", nineteenth: "19th", twentieth: "20th",
+        thirtieth: "30th", fortieth: "40th", fiftieth: "50th", sixtieth: "60th",
+        seventieth: "70th", eightieth: "80th", ninetieth: "90th",
+        hundredth: "100th",
+    });
+
+    const TENS_WORD_TO_NUMBER = Object.freeze({
+        twenty: 20, thirty: 30, forty: 40, fifty: 50,
+        sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+    });
+
+    const ONES_ORDINAL_TO_DIGIT = Object.freeze({
+        first: 1, second: 2, third: 3, fourth: 4, fifth: 5,
+        sixth: 6, seventh: 7, eighth: 8, ninth: 9,
+    });
+
     const ROAD_TYPE_SUFFIXES = new Set([
         "ave", "blvd", "cir", "ct", "cres", "dr", "expy", "ext", "fwy",
         "gdns", "grv", "hts", "hwy", "ln", "mt", "mtn", "pkwy", "pl",
@@ -687,17 +722,76 @@ const Pure = (() => {
         "conn", "cl",
     ]);
 
+    function digitOrdinalSuffix(value) {
+        const modulo100 = value % 100;
+        if (modulo100 >= 11 && modulo100 <= 13) return "th";
+        if (value % 10 === 1) return "st";
+        if (value % 10 === 2) return "nd";
+        if (value % 10 === 3) return "rd";
+        return "th";
+    }
+
     function normalizeRoadName(value) {
         if (typeof value !== "string") return "";
-        return value.normalize("NFKD")
+        const cleanedTokens = value.normalize("NFKD")
             .replace(/[\u0300-\u036f]/g, "")
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, " ")
             .trim()
             .split(/\s+/)
-            .filter(Boolean)
-            .map((token) => ROAD_TOKEN_ALIASES[token] || token)
+            .filter(Boolean);
+        const ordinalTokens = [];
+        for (let index = 0; index < cleanedTokens.length; index += 1) {
+            const tensToken = cleanedTokens[index];
+            const onesToken = cleanedTokens[index + 1];
+            if (Object.hasOwn(TENS_WORD_TO_NUMBER, tensToken)
+                && Object.hasOwn(ONES_ORDINAL_TO_DIGIT, onesToken)) {
+                const tens = TENS_WORD_TO_NUMBER[tensToken];
+                const ones = ONES_ORDINAL_TO_DIGIT[onesToken];
+                const ordinal = tens + ones;
+                ordinalTokens.push(`${ordinal}${digitOrdinalSuffix(ordinal)}`);
+                index += 1;
+            } else {
+                ordinalTokens.push(cleanedTokens[index]);
+            }
+        }
+        return ordinalTokens
+            .map((token) => {
+                if (Object.hasOwn(ORDINAL_WORD_TO_DIGIT, token)) {
+                    return ORDINAL_WORD_TO_DIGIT[token];
+                }
+                return ROAD_TOKEN_ALIASES[token] || token;
+            })
             .join(" ");
+    }
+
+    function levenshteinDistance(left, right) {
+        if (left === right) return 0;
+        if (left.length === 0) return right.length;
+        if (right.length === 0) return left.length;
+        let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+        for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+            const current = [leftIndex];
+            for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+                const substitutionCost = left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1;
+                current[rightIndex] = Math.min(
+                    current[rightIndex - 1] + 1,
+                    previous[rightIndex] + 1,
+                    previous[rightIndex - 1] + substitutionCost,
+                );
+            }
+            previous = current;
+        }
+        return previous[right.length];
+    }
+
+    function isConservativeTypoMatch(queryNorm, candidateNorm) {
+        if (!queryNorm || !candidateNorm || queryNorm === candidateNorm) return false;
+        const distance = levenshteinDistance(queryNorm, candidateNorm);
+        const maxLength = Math.max(queryNorm.length, candidateNorm.length);
+        const allowed = maxLength <= 5 ? 1 : 2;
+        const ratio = 1 - distance / maxLength;
+        return distance > 0 && distance <= allowed && ratio >= 0.85;
     }
 
     function crossStreetBaseName(value) {
@@ -888,6 +982,9 @@ const Pure = (() => {
                     roadName: intent.roadName ?? null,
                     fromCrossStreet: intent.fromCrossStreet ?? null,
                     toCrossStreet: intent.toCrossStreet ?? null,
+                    roadNameFuzzy: null,
+                    fromCrossStreetFuzzy: null,
+                    toCrossStreetFuzzy: null,
                     recurring: collapsed.recurrence !== null,
                     daysOfWeek: collapsed.recurrence?.daysOfWeek ?? null,
                     dailyStart: first.startLocal.slice(11),
@@ -906,6 +1003,9 @@ const Pure = (() => {
                     roadName: intent.roadName ?? null,
                     fromCrossStreet: intent.fromCrossStreet ?? null,
                     toCrossStreet: intent.toCrossStreet ?? null,
+                    roadNameFuzzy: null,
+                    fromCrossStreetFuzzy: null,
+                    toCrossStreetFuzzy: null,
                     recurring: false,
                     daysOfWeek: null,
                     dailyStart: exception.startLocal.slice(11),
@@ -921,9 +1021,46 @@ const Pure = (() => {
                 return;
             }
 
-            const corridorSegments = segmentRecords.filter((segment) => (
+            let roadNameFuzzy = null;
+            let fromCrossStreetFuzzy = null;
+            let toCrossStreetFuzzy = null;
+            const exactSegments = segmentRecords.filter((segment) => (
                 segmentMatchesRoad(segment, roadName)
             ));
+            let corridorSegments = exactSegments;
+            if (exactSegments.length === 0) {
+                const aliasesByNormalizedName = new Map();
+                for (const segment of segmentRecords) {
+                    if (!Array.isArray(segment.aliases)) continue;
+                    for (const alias of segment.aliases) {
+                        const normalizedAlias = normalizeRoadName(alias);
+                        if (normalizedAlias && !aliasesByNormalizedName.has(normalizedAlias)) {
+                            aliasesByNormalizedName.set(normalizedAlias, alias);
+                        }
+                    }
+                }
+                const matchingNames = [...aliasesByNormalizedName.keys()].filter((candidate) => (
+                    isConservativeTypoMatch(roadName, candidate)
+                ));
+                if (matchingNames.length > 1) {
+                    const sortedList = matchingNames
+                        .map((candidate) => aliasesByNormalizedName.get(candidate) || candidate)
+                        .sort((left, right) => left.localeCompare(right));
+                    errors.push(`${prefix}: "${intent.roadName}" is close to multiple loaded road names (${sortedList.join(", ")}); please correct the spelling or use a more exact name.`);
+                    return;
+                }
+                if (matchingNames.length === 1) {
+                    const chosenNorm = matchingNames[0];
+                    corridorSegments = segmentRecords.filter((segment) => (
+                        segmentMatchesRoad(segment, chosenNorm)
+                    ));
+                    roadNameFuzzy = {
+                        query: intent.roadName,
+                        matched: aliasesByNormalizedName.get(chosenNorm),
+                    };
+                    diagnostic.roadNameFuzzy = roadNameFuzzy;
+                }
+            }
             diagnostic.loadedRoadSegments = corridorSegments.length;
             if (corridorSegments.length === 0) {
                 errors.push(`${prefix}: ${intent.roadName} did not match any loaded map segments. It may not be loaded at the current zoom; zoom in on it and regenerate, or check that its name matches WME's records.`);
@@ -943,24 +1080,71 @@ const Pure = (() => {
                 if (exactNodes.length > 0) return { nodes: exactNodes, fuzzy: false };
 
                 const crossStreetBase = crossStreetBaseName(crossStreetRaw);
-                if (!crossStreetBase) return { nodes: [], fuzzy: false };
-                const fuzzyNodes = [...corridorNodeIds].filter((nodeId) => (
-                    (incidentByNode.get(nodeId) || []).some((segment) => (
-                        !corridorSegmentIds.has(segment.id)
-                        && Array.isArray(segment.aliases)
-                        && segment.aliases.some((alias) => (
-                            crossStreetBaseName(alias) === crossStreetBase
+                if (crossStreetBase) {
+                    let matchedName = null;
+                    const fuzzyNodes = [...corridorNodeIds].filter((nodeId) => (
+                        (incidentByNode.get(nodeId) || []).some((segment) => (
+                            !corridorSegmentIds.has(segment.id)
+                            && Array.isArray(segment.aliases)
+                            && segment.aliases.some((alias) => {
+                                const matches = crossStreetBaseName(alias) === crossStreetBase;
+                                if (matches && matchedName === null) matchedName = alias;
+                                return matches;
+                            })
                         ))
-                    ))
+                    ));
+                    if (fuzzyNodes.length > 0) {
+                        return { nodes: fuzzyNodes, fuzzy: true, matchedName };
+                    }
+                }
+
+                const incidentAliases = new Map();
+                for (const nodeId of corridorNodeIds) {
+                    for (const segment of incidentByNode.get(nodeId) || []) {
+                        if (corridorSegmentIds.has(segment.id) || !Array.isArray(segment.aliases)) {
+                            continue;
+                        }
+                        for (const alias of segment.aliases) {
+                            const normalizedAlias = normalizeRoadName(alias);
+                            if (!normalizedAlias) continue;
+                            if (!incidentAliases.has(normalizedAlias)) {
+                                incidentAliases.set(normalizedAlias, { matchedName: alias, nodes: new Set() });
+                            }
+                            incidentAliases.get(normalizedAlias).nodes.add(nodeId);
+                        }
+                    }
+                }
+                const matchingNames = [...incidentAliases.keys()].filter((candidate) => (
+                    isConservativeTypoMatch(crossStreetName, candidate)
                 ));
-                return { nodes: fuzzyNodes, fuzzy: fuzzyNodes.length > 0 };
+                if (matchingNames.length !== 1) return { nodes: [], fuzzy: false };
+                const match = incidentAliases.get(matchingNames[0]);
+                return { nodes: [...match.nodes], fuzzy: true, matchedName: match.matchedName };
             };
             const startIntersection = intersectionNodes(fromCrossStreet, intent.fromCrossStreet);
             const endIntersection = intersectionNodes(toCrossStreet, intent.toCrossStreet);
             const startNodes = startIntersection.nodes;
             const endNodes = endIntersection.nodes;
-            if (startIntersection.fuzzy) diagnostic.fromCrossStreetFuzzy = true;
-            if (endIntersection.fuzzy) diagnostic.toCrossStreetFuzzy = true;
+            if (startIntersection.fuzzy) {
+                diagnostic.fromCrossStreetFuzzy = true;
+                fromCrossStreetFuzzy = {
+                    query: intent.fromCrossStreet,
+                    matched: startIntersection.matchedName ?? null,
+                };
+                if (startIntersection.matchedName) {
+                    diagnostic.fromCrossStreetMatch = fromCrossStreetFuzzy;
+                }
+            }
+            if (endIntersection.fuzzy) {
+                diagnostic.toCrossStreetFuzzy = true;
+                toCrossStreetFuzzy = {
+                    query: intent.toCrossStreet,
+                    matched: endIntersection.matchedName ?? null,
+                };
+                if (endIntersection.matchedName) {
+                    diagnostic.toCrossStreetMatch = toCrossStreetFuzzy;
+                }
+            }
             diagnostic.fromIntersectionMatches = startNodes.length;
             diagnostic.toIntersectionMatches = endNodes.length;
             if (startNodes.length === 0 || endNodes.length === 0) {
@@ -970,6 +1154,12 @@ const Pure = (() => {
                 ].filter(Boolean).join(" and ");
                 errors.push(`${prefix}: resolved ${diagnostic.loadedRoadSegments} loaded ${intent.roadName} segment${diagnostic.loadedRoadSegments === 1 ? "" : "s"}, but could not find its intersection with ${missing}. The cross street may not be loaded; zoom out or in until both roads load, then regenerate, or check that its name matches WME's records.`);
                 return;
+            }
+
+            for (const group of [...baseGroups, ...exceptionGroups.values()]) {
+                group.roadNameFuzzy = roadNameFuzzy;
+                group.fromCrossStreetFuzzy = fromCrossStreetFuzzy;
+                group.toCrossStreetFuzzy = toCrossStreetFuzzy;
             }
 
             const candidates = [];
@@ -3168,6 +3358,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 const block = element("div");
                 const rangeLine = element("p");
                 rangeLine.append(element("strong", {}, summary.rangeText));
+                if (Array.isArray(summary.fuzzyBadges) && summary.fuzzyBadges.length > 0) {
+                    const badgeText = summary.fuzzyBadges.join(" ");
+                    rangeLine.append(" ", element("span", {
+                        className: "hint",
+                        title: badgeText,
+                    }, badgeText));
+                }
                 block.append(
                     rangeLine,
                     element("p", {}, `${directionText} · ${summary.scheduleText}`),

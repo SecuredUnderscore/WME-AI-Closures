@@ -75,6 +75,14 @@ function roadRangeIntent() {
     };
 }
 
+test("road-name normalization canonicalizes word and digit ordinals", () => {
+    assert.equal(Pure.corridor.normalizeRoadName("First Street"), "1st st");
+    assert.equal(Pure.corridor.normalizeRoadName("1st St"), "1st st");
+    assert.equal(Pure.corridor.normalizeRoadName("Twenty Third Ave"), "23rd ave");
+    assert.equal(Pure.corridor.normalizeRoadName("42nd St"), "42nd st");
+    assert.equal(Pure.corridor.normalizeRoadName("Main Street"), "main st");
+});
+
 test("WME local time is encoded as a timezone-free UTC field carrier", () => {
     const actual = Pure.wmeTime.parseLocalDateTime("2026-08-01 09:30");
 
@@ -168,6 +176,58 @@ test("schedule expansion supports one-off, weekday, overnight, and bounded recur
     );
     assert.match(capped.error, /366/);
     assert.deepEqual(capped.windows, []);
+});
+
+test("collapseContinuous folds an all-day, all-week recurrence into one continuous closure", () => {
+    // "Closed all day every day from Aug 17 to Aug 28" — the road never reopens,
+    // so this is one closure, not 12 daily ones.
+    const collapsed = Pure.schedule.collapseContinuous(
+        "2026-08-17 00:00",
+        "2026-08-17 23:59",
+        {
+            daysOfWeek: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"],
+            untilDate: "2026-08-28",
+        },
+    );
+    assert.deepEqual(collapsed, {
+        startLocal: "2026-08-17 00:00",
+        endLocal: "2026-08-28 23:59",
+        recurrence: null,
+    });
+    // And it expands to a single window.
+    const expanded = Pure.schedule.expand(
+        collapsed.startLocal,
+        collapsed.endLocal,
+        collapsed.recurrence,
+    );
+    assert.equal(expanded.error, null);
+    assert.equal(expanded.windows.length, 1);
+});
+
+test("collapseContinuous leaves genuine recurrences untouched", () => {
+    // Weekday daytime closure — the road reopens each evening and weekend.
+    const weekdayDaytime = {
+        daysOfWeek: ["MO", "TU", "WE", "TH", "FR"],
+        untilDate: "2026-08-28",
+    };
+    assert.deepEqual(
+        Pure.schedule.collapseContinuous("2026-08-17 09:00", "2026-08-17 17:00", weekdayDaytime),
+        { startLocal: "2026-08-17 09:00", endLocal: "2026-08-17 17:00", recurrence: weekdayDaytime },
+    );
+    // All seven days but a partial daily window is still recurring, not continuous.
+    const allWeekPartial = {
+        daysOfWeek: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"],
+        untilDate: "2026-08-28",
+    };
+    assert.deepEqual(
+        Pure.schedule.collapseContinuous("2026-08-17 08:00", "2026-08-17 20:00", allWeekPartial),
+        { startLocal: "2026-08-17 08:00", endLocal: "2026-08-17 20:00", recurrence: allWeekPartial },
+    );
+    // A one-off closure (null recurrence) passes straight through.
+    assert.deepEqual(
+        Pure.schedule.collapseContinuous("2026-08-17 00:00", "2026-08-17 23:59", null),
+        { startLocal: "2026-08-17 00:00", endLocal: "2026-08-17 23:59", recurrence: null },
+    );
 });
 
 test("non-recurring schedule expansion returns one window and no exceptions", () => {
@@ -776,6 +836,107 @@ test("corridor resolution emits one BOTH proposal per path segment", () => {
     assert.ok(result.proposals.every((proposal) => (
         proposal.reason === "Parade closure" && proposal.description === "Parade closure"
     )));
+});
+
+test("corridor resolution treats ordinal words and digits as exact road and cross-street matches", () => {
+    const graph = [
+        segment(920, 1, 2, ["1st St"], [[-123.002, 49], [-123.001, 49]]),
+        segment(921, 2, 3, ["1st St"], [[-123.001, 49], [-123, 49]]),
+        segment(930, 1, 10, ["1st Ave"], [[-123.002, 49], [-123.002, 49.001]]),
+        segment(931, 3, 11, ["3rd Ave"], [[-123, 49], [-123, 49.001]]),
+    ];
+    const result = Pure.corridor.resolve([{
+        ...roadRangeIntent(),
+        roadName: "First Street",
+        fromCrossStreet: "First Ave",
+        toCrossStreet: "Third Avenue",
+    }], graph);
+
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.proposals.map((proposal) => proposal.segmentId), [920, 921]);
+    assert.ok(result.proposals.every((proposal) => proposal.group.roadNameFuzzy === null));
+    assert.ok(result.proposals.every((proposal) => proposal.group.fromCrossStreetFuzzy === null));
+    assert.ok(result.proposals.every((proposal) => proposal.group.toCrossStreetFuzzy === null));
+});
+
+test("corridor resolution uses an unambiguous conservative road-name typo match and summarizes it", () => {
+    const graph = [
+        segment(940, 1, 2, ["Kensington Blvd"], [[-123.002, 49], [-123.001, 49]]),
+        segment(941, 2, 3, ["Kensington Blvd"], [[-123.001, 49], [-123, 49]]),
+        segment(950, 1, 10, ["First Ave"], [[-123.002, 49], [-123.002, 49.001]]),
+        segment(951, 3, 11, ["Third Ave"], [[-123, 49], [-123, 49.001]]),
+    ];
+    const result = Pure.corridor.resolve([{
+        ...roadRangeIntent(),
+        roadName: "Kenisngton Blvd",
+    }], graph);
+
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.proposals.map((proposal) => proposal.segmentId), [940, 941]);
+    for (const proposal of result.proposals) {
+        assert.deepEqual(proposal.group.roadNameFuzzy, {
+            query: "Kenisngton Blvd",
+            matched: "Kensington Blvd",
+        });
+    }
+    const summaries = Pure.schedule.summarize(result.proposals);
+    assert.deepEqual(summaries[0].roadNameFuzzy, {
+        query: "Kenisngton Blvd",
+        matched: "Kensington Blvd",
+    });
+    assert.ok(summaries[0].fuzzyBadges.includes("≈ Kenisngton Blvd → Kensington Blvd"));
+});
+
+test("corridor resolution refuses an ambiguous road-name typo match", () => {
+    const graph = [
+        segment(960, 1, 2, ["Kensington Blvd"], [[-123.002, 49], [-123.001, 49]]),
+        segment(961, 20, 21, ["Kenington Blvd"], [[-123.012, 49], [-123.011, 49]]),
+        segment(970, 1, 10, ["First Ave"], [[-123.002, 49], [-123.002, 49.001]]),
+        segment(971, 2, 11, ["Third Ave"], [[-123.001, 49], [-123.001, 49.001]]),
+    ];
+    const result = Pure.corridor.resolve([{
+        ...roadRangeIntent(),
+        roadName: "Kenisngton Blvd",
+    }], graph);
+
+    assert.equal(result.proposals.length, 0);
+    assert.match(result.errors.join("\n"), /close to multiple loaded road names/i);
+});
+
+test("corridor resolution rejects road-name typos beyond the conservative threshold", () => {
+    const graph = [
+        segment(980, 1, 2, ["Kensington Blvd"], [[-123.002, 49], [-123.001, 49]]),
+        segment(990, 1, 10, ["First Ave"], [[-123.002, 49], [-123.002, 49.001]]),
+        segment(991, 2, 11, ["Third Ave"], [[-123.001, 49], [-123.001, 49.001]]),
+    ];
+    const result = Pure.corridor.resolve([{
+        ...roadRangeIntent(),
+        roadName: "Kenwood Blvd",
+    }], graph);
+
+    assert.equal(result.proposals.length, 0);
+    assert.match(result.errors.join("\n"), /did not match any loaded map segments/i);
+});
+
+test("corridor resolution uses an unambiguous cross-street typo match and summarizes it", () => {
+    const graph = [
+        segment(995, 1, 2, ["Main St"], [[-123.002, 49], [-123.001, 49]]),
+        segment(996, 2, 3, ["Main St"], [[-123.001, 49], [-123, 49]]),
+        segment(997, 1, 10, ["Kensington Blvd"], [[-123.002, 49], [-123.002, 49.001]]),
+        segment(998, 3, 11, ["Third Ave"], [[-123, 49], [-123, 49.001]]),
+    ];
+    const result = Pure.corridor.resolve([{
+        ...roadRangeIntent(),
+        fromCrossStreet: "Kenisngton Blvd",
+    }], graph);
+
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.proposals[0].group.fromCrossStreetFuzzy, {
+        query: "Kenisngton Blvd",
+        matched: "Kensington Blvd",
+    });
+    assert.ok(Pure.schedule.summarize(result.proposals)[0].fuzzyBadges
+        .includes("≈ Kenisngton Blvd → Kensington Blvd"));
 });
 
 test("corridor resolution emits separate base and override exception groups", () => {
