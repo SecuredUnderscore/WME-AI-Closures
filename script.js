@@ -1501,118 +1501,254 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         }
 
         const styles = `
-            .wme-ai-closures { box-sizing: border-box; color: #202124; font: 13px/1.4 sans-serif; padding: 12px; --waic-xs: 4px; --waic-sm: 6px; --waic-md: 8px; --waic-lg: 10px; --waic-xl: 12px; }
+
+            /* ============================================================
+               WME AI Closures — semantic control system
+               Signature within WME-native: calm surfaces, color carries role.
+               ============================================================ */
+
+            /* Design tokens — shared across panel, floating editor, and modal */
+            .wme-ai-closures,
+            .waic-editor,
+            .waic-description-overlay,
+            .waic-description-popup {
+                --waic-xs: 4px; --waic-sm: 6px; --waic-md: 8px; --waic-lg: 10px; --waic-xl: 12px;
+                --ink: #1b1d21; --muted: #5c6470; --faint: #98a0ab;
+                --canvas: #ffffff; --sunken: #f4f6f9; --sunken-2: #eaeef3;
+                --line: #d9dde4; --line-strong: #c6ccd4; --line-input: #b1b8c2;
+                --accent: #1769e0; --accent-strong: #135ac2; --accent-press: #0f4ba6;
+                --accent-ink: #0d4ea6; --accent-tint: #e8f0fe; --accent-tint-soft: #eef4fe; --accent-line: #cfe0fb;
+                --create: #1a8a3d; --create-strong: #147032; --create-ink: #14612a; --create-tint: #e7f4eb; --create-line: #bfe3c9;
+                --danger: #c23a2e; --danger-strong: #9e2a21; --danger-ink: #a12622; --danger-tint: #fdeceb; --danger-line: #f2c0bc;
+                --warn-ink: #8a4b00; --warn-strong: #b26a00; --warn-tint: #fff4e5; --warn-line: #f0c36d;
+                --neutral-bg: #eef1f5; --neutral-bg-hover: #e2e7ee; --neutral-active: #d7dde5; --neutral-line: #cdd3db;
+                --focus-ring: 0 0 0 3px rgba(23,105,224,.30);
+                --shadow-accent: 0 1px 1px rgba(15,45,95,.12), 0 2px 5px rgba(23,105,224,.22);
+                --shadow-accent-hover: 0 1px 1px rgba(15,45,95,.14), 0 5px 12px rgba(23,105,224,.30);
+                --shadow-create: 0 1px 1px rgba(12,55,28,.14), 0 2px 5px rgba(26,138,61,.24);
+                --shadow-danger: 0 1px 1px rgba(70,18,12,.14), 0 2px 5px rgba(194,58,46,.24);
+                --shadow-float: 0 8px 26px rgba(15,25,45,.20), 0 2px 6px rgba(15,25,45,.12);
+                --shadow-modal: 0 16px 44px rgba(10,18,35,.34), 0 4px 12px rgba(10,18,35,.20);
+                --r-sm: 6px; --r-md: 8px; --r-lg: 10px; --r-pill: 999px;
+                --ico-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h13'/%3E%3Cpath d='M12.5 6l6 6-6 6'/%3E%3C/svg%3E");
+                --ico-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5'/%3E%3Cpath d='M12 7.6h.01'/%3E%3C/svg%3E");
+                --ico-success: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M8 12.4l2.6 2.6L16 9'/%3E%3C/svg%3E");
+                --ico-warning: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.7l8.5 14.6H3.5z'/%3E%3Cpath d='M12 10v3.6'/%3E%3Cpath d='M12 16.6h.01'/%3E%3C/svg%3E");
+                --ico-error: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.2 9.2l5.6 5.6'/%3E%3Cpath d='M14.8 9.2l-5.6 5.6'/%3E%3C/svg%3E");
+                --ico-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235c6470' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E");
+            }
+
+            /* ---- Panel shell & typography ---- */
+            .wme-ai-closures { box-sizing: border-box; color: var(--ink); font: 13px/1.45 sans-serif; padding: 12px; }
             .wme-ai-closures * { box-sizing: border-box; }
-            .wme-ai-closures h2 { font-size: 16px; margin: 0 0 var(--waic-xl); }
-            .wme-ai-closures label { display: block; font-weight: 600; margin: var(--waic-lg) 0 var(--waic-xs); }
-            .wme-ai-closures textarea, .wme-ai-closures input, .wme-ai-closures select { border: 1px solid #b8bdc4; border-radius: 4px; font: inherit; padding: 7px; width: 100%; }
+            .wme-ai-closures h2 { font-size: 16px; font-weight: 700; letter-spacing: -.2px; margin: 0 0 var(--waic-md); padding-bottom: var(--waic-md); position: relative; }
+            .wme-ai-closures h2::after { background: linear-gradient(90deg, var(--accent), rgba(23,105,224,0)); border-radius: var(--r-pill); bottom: 0; content: ""; height: 2px; left: 0; position: absolute; width: 34px; }
+            .wme-ai-closures label { color: var(--ink); display: block; font-weight: 600; margin: var(--waic-lg) 0 var(--waic-xs); }
+
+            /* ---- Inputs, selects, textareas ---- */
+            .wme-ai-closures textarea, .wme-ai-closures input, .wme-ai-closures select { background: var(--canvas); border: 1px solid var(--line-input); border-radius: var(--r-sm); color: var(--ink); font: inherit; padding: 8px; transition: border-color .12s ease, box-shadow .12s ease; width: 100%; }
+            .wme-ai-closures textarea:hover, .wme-ai-closures input:hover, .wme-ai-closures select:hover { border-color: var(--faint); }
+            .wme-ai-closures textarea:focus, .wme-ai-closures input:focus, .wme-ai-closures select:focus, .wme-ai-closures textarea:focus-visible, .wme-ai-closures input:focus-visible, .wme-ai-closures select:focus-visible { border-color: var(--accent); box-shadow: var(--focus-ring); outline: none; }
             .wme-ai-closures textarea { min-height: 92px; resize: vertical; }
-            .wme-ai-closures button { background: #1769e0; border: 0; border-radius: 4px; color: white; cursor: pointer; margin-top: 10px; padding: 8px 11px; }
-            .wme-ai-closures button:disabled { cursor: wait; opacity: .6; }
-            .wme-ai-closures .secondary { background: #5f6368; }
-            .wme-ai-closures .use-generated-mte { background: #188038; display: block; }
+            .wme-ai-closures select { appearance: none; -webkit-appearance: none; background-image: var(--ico-caret); background-position: right 9px center; background-repeat: no-repeat; background-size: 16px; cursor: pointer; padding-right: 30px; }
+            .wme-ai-closures input[type="checkbox"] { accent-color: var(--accent); }
+
+            /* ---- Buttons: shared base = primary / forward (blue) ---- */
+            .wme-ai-closures button, .waic-editor button, .waic-description-popup button { appearance: none; -webkit-appearance: none; background: linear-gradient(180deg, var(--accent), var(--accent-strong)); border: 1px solid transparent; border-radius: var(--r-sm); box-shadow: var(--shadow-accent); color: #fff; cursor: pointer; font: inherit; font-weight: 600; letter-spacing: .1px; padding: 8px 13px; text-align: center; transition: background-color .13s ease, box-shadow .13s ease, filter .13s ease, transform .05s ease, border-color .13s ease, color .13s ease; }
+            .wme-ai-closures button:hover, .waic-editor button:hover, .waic-description-popup button:hover { box-shadow: var(--shadow-accent-hover); filter: saturate(1.05) brightness(1.04); }
+            .wme-ai-closures button:active, .waic-editor button:active, .waic-description-popup button:active { box-shadow: var(--shadow-accent); filter: brightness(.97); transform: translateY(1px); }
+            .wme-ai-closures button:focus-visible, .waic-editor button:focus-visible, .waic-description-popup button:focus-visible { box-shadow: var(--focus-ring), var(--shadow-accent); outline: none; }
+            .wme-ai-closures button:disabled, .waic-editor button:disabled, .waic-description-popup button:disabled { background: var(--sunken-2); border-color: var(--line); box-shadow: none; color: var(--faint); cursor: not-allowed; filter: none; transform: none; }
+            .wme-ai-closures button { margin-top: var(--waic-lg); }
+
+            /* Neutral / secondary — recedes, stays filled */
+            .wme-ai-closures .secondary, .waic-editor .secondary, .waic-description-popup .secondary { background: var(--neutral-bg); border-color: var(--neutral-line); box-shadow: none; color: var(--ink); }
+            .wme-ai-closures .secondary:hover, .waic-editor .secondary:hover, .waic-description-popup .secondary:hover { background: var(--neutral-bg-hover); box-shadow: none; filter: none; }
+            .wme-ai-closures .secondary:active, .waic-editor .secondary:active, .waic-description-popup .secondary:active { background: var(--neutral-active); }
+            .wme-ai-closures .secondary:focus-visible, .waic-editor .secondary:focus-visible, .waic-description-popup .secondary:focus-visible { box-shadow: var(--focus-ring); }
+
+            /* Accent-soft — a way forward that isn't the hero (review / rewrite) */
+            .wme-ai-closures .accent-soft, .waic-editor .accent-soft, .waic-description-popup .accent-soft { background: var(--accent-tint); border-color: var(--accent-line); box-shadow: none; color: var(--accent-ink); }
+            .wme-ai-closures .accent-soft:hover, .waic-editor .accent-soft:hover, .waic-description-popup .accent-soft:hover { background: var(--accent-line); box-shadow: none; filter: none; }
+            .wme-ai-closures .accent-soft:disabled, .waic-editor .accent-soft:disabled, .waic-description-popup .accent-soft:disabled { background: var(--sunken-2); border-color: var(--line); color: var(--faint); }
+
+            /* Create — the one green action (MTE) */
+            .wme-ai-closures .create, .wme-ai-closures .use-generated-mte, .waic-editor .create { background: linear-gradient(180deg, var(--create), var(--create-strong)); box-shadow: var(--shadow-create); color: #fff; }
+            .wme-ai-closures .use-generated-mte { display: block; }
             .wme-ai-closures .use-generated-mte[hidden] { display: none; }
-            .wme-ai-closures .tab-bar { border-bottom: 1px solid #d5d9df; display: flex; gap: var(--waic-xs); margin-bottom: var(--waic-xl); }
-            .wme-ai-closures .tab-button { background: transparent; border-bottom: 3px solid transparent; border-radius: 0; color: #5f6368; flex: 1; font-weight: 600; margin: 0; }
-            .wme-ai-closures .tab-button.active { border-bottom-color: #1769e0; color: #1769e0; }
-            .wme-ai-closures .tab-button:disabled { color: #9aa0a6; cursor: not-allowed; }
+
+            /* Destructive — red */
+            .wme-ai-closures .danger, .waic-editor .danger, .waic-description-popup .danger { background: linear-gradient(180deg, var(--danger), var(--danger-strong)); box-shadow: var(--shadow-danger); color: #fff; }
+
+            /* Forward — the required "continue" action, with a drawn arrow */
+            .wme-ai-closures .forward, .waic-editor .forward { font-weight: 700; }
+            .wme-ai-closures .forward::after, .waic-editor .forward::after { -webkit-mask: var(--ico-arrow) center/contain no-repeat; background-color: currentColor; content: ""; display: inline-block; height: 13px; margin-left: 7px; mask: var(--ico-arrow) center/contain no-repeat; vertical-align: -1px; width: 15px; }
+
+            /* ---- Tabs ---- */
+            .wme-ai-closures .tab-bar { border-bottom: 1px solid var(--line); display: flex; gap: var(--waic-xs); margin-bottom: var(--waic-xl); }
+            .wme-ai-closures .tab-button { background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; box-shadow: none; color: var(--muted); flex: 1; font-weight: 600; margin: 0; padding: 7px 4px; }
+            .wme-ai-closures .tab-button:hover { background: transparent; box-shadow: none; color: var(--ink); filter: none; }
+            .wme-ai-closures .tab-button.active { border-bottom-color: var(--accent); color: var(--accent); }
+            .wme-ai-closures .tab-button:disabled { background: transparent; border-bottom-color: transparent; box-shadow: none; color: var(--faint); cursor: not-allowed; }
+            .wme-ai-closures .tab-button:focus-visible { border-radius: var(--r-sm) var(--r-sm) 0 0; box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
             .wme-ai-closures .tab-panel[hidden] { display: none; }
-            .wme-ai-closures .stage { border: 1px solid #d5d9df; border-radius: 5px; margin-bottom: var(--waic-lg); overflow: hidden; }
-            .wme-ai-closures .stage-header { align-items: center; background: #f5f7fa; border-radius: 0; color: #202124; display: flex; gap: 8px; margin: 0; padding: 9px 10px; text-align: left; width: 100%; }
-            .wme-ai-closures .stage-header:hover { background: #edf1f5; }
-            .wme-ai-closures .stage-caret { flex: 0 0 auto; width: 10px; }
+
+            /* ---- Stages ---- */
+            .wme-ai-closures .stage { background: var(--canvas); border: 1px solid var(--line); border-radius: var(--r-md); margin-bottom: var(--waic-lg); overflow: hidden; }
+            .wme-ai-closures .stage-header { align-items: center; background: var(--sunken); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; color: var(--ink); cursor: pointer; display: flex; font-weight: 600; gap: var(--waic-md); margin: 0; padding: 10px 11px; text-align: left; width: 100%; }
+            .wme-ai-closures .stage-header:hover { background: var(--sunken-2); box-shadow: none; filter: none; }
+            .wme-ai-closures .stage-header:focus-visible { box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
+            .wme-ai-closures .stage.collapsed .stage-header { border-bottom-color: transparent; }
+            .wme-ai-closures .stage-caret { color: var(--muted); flex: 0 0 auto; width: 10px; }
             .wme-ai-closures .stage-title { flex: 1 1 auto; font-weight: 600; }
             .wme-ai-closures .stage-body { padding: var(--waic-lg); }
             .wme-ai-closures .stage-body > :first-child { margin-top: 0; }
             .wme-ai-closures .stage.collapsed .stage-body { display: none; }
             .wme-ai-closures .stage-progress { flex: 0 0 94px; }
-            .wme-ai-closures .progress-label { color: #5f6368; display: block; font-size: 11px; margin-bottom: 2px; text-align: right; }
-            .wme-ai-closures .progress-track { background: #dfe3e8; border-radius: 999px; display: block; height: 5px; overflow: hidden; }
-            .wme-ai-closures .progress-fill { background: #1769e0; display: block; height: 100%; transition: width .2s ease; width: 0; }
-            .wme-ai-closures .settings-status { color: #5f6368; display: block; font-size: 12px; margin-top: 5px; min-height: 17px; }
-            .wme-ai-closures .desc-mode-row { align-items: center; display: flex; gap: 6px; }
+
+            /* ---- Progress ---- */
+            .wme-ai-closures .progress-label { color: var(--muted); display: block; font-size: 11px; margin-bottom: 3px; text-align: right; }
+            .wme-ai-closures .progress-track { background: var(--sunken-2); border-radius: var(--r-pill); display: block; height: 5px; overflow: hidden; }
+            .wme-ai-closures .progress-fill { background: linear-gradient(90deg, var(--accent), var(--accent-strong)); display: block; height: 100%; transform: scaleX(0); transform-origin: left center; transition: transform .2s ease; width: 100%; }
+
+            /* ---- Settings status (compact) ---- */
+            .wme-ai-closures .settings-status { color: var(--create-ink); display: block; font-size: 12px; margin-top: var(--waic-sm); min-height: 16px; }
+
+            /* ---- Description-mode & custom-text rows ---- */
+            .wme-ai-closures .desc-mode-row { align-items: center; display: flex; gap: var(--waic-sm); }
             .wme-ai-closures .desc-mode-row select { flex: 1 1 auto; }
             .wme-ai-closures .desc-mode-row button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
-            .wme-ai-closures .custom-text-inline { align-items: center; display: flex; gap: 6px; margin-top: 6px; }
+            .wme-ai-closures .custom-text-inline { align-items: center; display: flex; gap: var(--waic-sm); margin-top: var(--waic-sm); }
             .wme-ai-closures .custom-text-inline[hidden] { display: none; }
             .wme-ai-closures .custom-text-inline input { flex: 1 1 auto; }
             .wme-ai-closures .custom-text-inline button { flex: 0 0 auto; margin: 0; }
-            .wme-ai-closures .custom-text-list { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
-            .wme-ai-closures .custom-text-row { align-items: center; border: 1px solid #d5d9df; border-radius: 4px; display: flex; gap: 6px; padding: 5px 7px; }
+            .wme-ai-closures .custom-text-list { display: flex; flex-direction: column; gap: 5px; margin-top: var(--waic-sm); }
+            .wme-ai-closures .custom-text-row { align-items: center; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-sm); display: flex; gap: var(--waic-sm); padding: 5px 7px; }
             .wme-ai-closures .custom-text-row span { flex: 1 1 auto; overflow-wrap: anywhere; }
-            .wme-ai-closures .custom-text-row button { flex: 0 0 auto; margin: 0; padding: 3px 7px; }
-            .wme-ai-closures .regenerate-warning { background: #fff4e5; border: 1px solid #f0c36d; border-radius: 4px; margin-top: 10px; padding: 8px; }
-            .wme-ai-closures .regenerate-warning p { margin: 0; }
-            .wme-ai-closures .regenerate-actions { display: flex; gap: 6px; }
-            .wme-ai-closures .apply-summary { margin: 10px 0 0; }
+            .wme-ai-closures .custom-text-row button { flex: 0 0 auto; margin: 0; padding: 4px 9px; }
+
+            /* ---- Regenerate warning ---- */
+            .wme-ai-closures .regenerate-warning { background: var(--warn-tint); border: 1px solid var(--warn-line); border-radius: var(--r-md); color: var(--warn-ink); margin-top: var(--waic-lg); padding: 10px 12px; }
+            .wme-ai-closures .regenerate-warning p { margin: 0 0 var(--waic-md); }
+            .wme-ai-closures .regenerate-actions { display: flex; gap: var(--waic-sm); }
+            .wme-ai-closures .regenerate-actions button { margin-top: 0; }
+
+            /* ---- Apply summary / toggle ---- */
+            .wme-ai-closures .apply-summary { margin: var(--waic-lg) 0 0; }
             .wme-ai-closures .apply-toggle-row { align-items: center; display: flex; gap: 7px; }
             .wme-ai-closures .apply-toggle-row input { flex: 0 0 auto; margin: 0; padding: 0; width: auto; }
-            .wme-ai-closures .hint { color: #5f6368; font-size: 12px; margin: 5px 0; }
-            .wme-ai-closures .warning { color: #8a4b00; font-size: 12px; margin: 5px 0; }
-            .wme-ai-closures .status { margin: 10px 0; min-height: 19px; }
-            .wme-ai-closures .results { border-top: 1px solid #ddd; margin-top: 10px; padding-top: 8px; }
+
+            /* ---- Captions ---- */
+            .wme-ai-closures .hint { color: var(--muted); font-size: 12px; margin: 5px 0; }
+            .wme-ai-closures .warning { color: var(--warn-ink); font-size: 12px; margin: 5px 0; }
+
+            /* ============================================================
+               Feedback callouts — a status message reads as its meaning,
+               never as body text lost in the sidebar.
+               ============================================================ */
+            .wme-ai-closures .status, .wme-ai-closures .apply-status { display: block; margin: var(--waic-lg) 0 0; }
+            .wme-ai-closures .status:not(:empty), .wme-ai-closures .event-status:not(:empty), .wme-ai-closures .apply-status:not(:empty), .waic-editor .error, .waic-editor .warning, .waic-editor .empty, .waic-description-popup .status:not(:empty) { background: var(--accent-tint-soft); border: 1px solid var(--accent-line); border-radius: var(--r-md); color: var(--ink); display: block; font-size: 12.5px; line-height: 1.42; margin: var(--waic-md) 0 0; padding: 9px 11px 9px 34px; position: relative; white-space: pre-wrap; }
+            .wme-ai-closures .status:not(:empty)::before, .wme-ai-closures .event-status:not(:empty)::before, .wme-ai-closures .apply-status:not(:empty)::before, .waic-editor .error::before, .waic-editor .warning::before, .waic-editor .empty::before, .waic-description-popup .status:not(:empty)::before { -webkit-mask: var(--ico-info) center/16px no-repeat; background-color: var(--accent); content: ""; height: 16px; left: 10px; mask: var(--ico-info) center/16px no-repeat; position: absolute; top: 9px; width: 16px; }
+
+            /* Working — a live, in-progress step */
+            .wme-ai-closures .status.is-working, .wme-ai-closures .event-status.is-working, .wme-ai-closures .apply-status.is-working { background: var(--sunken); border-color: var(--line); color: var(--muted); }
+            .wme-ai-closures .status.is-working::before, .wme-ai-closures .event-status.is-working::before, .wme-ai-closures .apply-status.is-working::before { animation: waic-pulse 1.4s ease-in-out infinite; background-color: var(--muted); }
+            @keyframes waic-pulse { 0%, 100% { opacity: .38; } 50% { opacity: 1; } }
+
+            /* Success */
+            .wme-ai-closures .status.is-success, .wme-ai-closures .event-status.is-success, .wme-ai-closures .apply-status.is-success { background: var(--create-tint); border-color: var(--create-line); color: var(--create-ink); }
+            .wme-ai-closures .status.is-success::before, .wme-ai-closures .event-status.is-success::before, .wme-ai-closures .apply-status.is-success::before { -webkit-mask-image: var(--ico-success); background-color: var(--create); mask-image: var(--ico-success); }
+
+            /* Warning */
+            .wme-ai-closures .status.is-warning, .wme-ai-closures .event-status.is-warning, .wme-ai-closures .apply-status.is-warning, .waic-editor .warning, .waic-description-popup .status.is-warning { background: var(--warn-tint); border-color: var(--warn-line); color: var(--warn-ink); }
+            .wme-ai-closures .status.is-warning::before, .wme-ai-closures .event-status.is-warning::before, .wme-ai-closures .apply-status.is-warning::before, .waic-editor .warning::before, .waic-description-popup .status.is-warning::before { -webkit-mask-image: var(--ico-warning); background-color: var(--warn-strong); mask-image: var(--ico-warning); }
+
+            /* Error */
+            .wme-ai-closures .status.is-error, .wme-ai-closures .event-status.is-error, .wme-ai-closures .apply-status.is-error, .waic-editor .error, .waic-description-popup .status.error, .waic-description-popup .status.is-error { background: var(--danger-tint); border-color: var(--danger-line); color: var(--danger-ink); }
+            .wme-ai-closures .status.is-error::before, .wme-ai-closures .event-status.is-error::before, .wme-ai-closures .apply-status.is-error::before, .waic-editor .error::before, .waic-description-popup .status.error::before, .waic-description-popup .status.is-error::before { -webkit-mask-image: var(--ico-error); background-color: var(--danger); mask-image: var(--ico-error); }
+
+            /* ---- Interpretation disclosure ---- */
+            .wme-ai-closures .interpretation { margin-top: var(--waic-md); }
+            .wme-ai-closures .interpretation details { border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; }
+            .wme-ai-closures .interpretation summary { color: var(--muted); cursor: pointer; font-size: 12px; font-weight: 600; list-style: none; padding: 8px 10px; }
+            .wme-ai-closures .interpretation summary::-webkit-details-marker { display: none; }
+            .wme-ai-closures .interpretation summary:hover { color: var(--accent); }
+            .wme-ai-closures .interpretation pre { background: var(--sunken); border-top: 1px solid var(--line); margin: 0; max-height: 220px; overflow: auto; padding: 9px; white-space: pre-wrap; }
+
+            /* ---- Results / proposals ---- */
+            .wme-ai-closures .results { border-top: 1px solid var(--line); margin-top: var(--waic-lg); padding-top: var(--waic-md); }
             .wme-ai-closures .results ol, .wme-ai-closures .results ul { padding-left: 22px; }
-            .wme-ai-closures .rejected { color: #a12622; }
-            .wme-ai-closures .proposal-button { background: transparent; color: #202124; margin: 0; padding: 4px; text-align: left; width: 100%; }
-            .wme-ai-closures .proposal-button:hover, .wme-ai-closures .proposal-button.selected { background: #e8f0fe; }
-            .wme-ai-closures .corridor-card, .waic-editor .corridor-card { margin-top: 8px; }
-            .wme-ai-closures .corridor-head, .waic-editor .corridor-head { margin: 0 0 4px; }
-            .wme-ai-closures .corridor-card .group-list, .waic-editor .corridor-card .group-list { margin-left: 8px; }
-            .wme-ai-closures .group-list, .waic-editor .group-list { display: flex; flex-direction: column; gap: 6px; list-style: none; margin: 6px 0 0; padding: 0; }
-            .wme-ai-closures .group-item, .waic-editor .group-item { background: #fff; border: 1px solid #d0d4da; border-left: 3px solid transparent; border-radius: 4px; color: #202124; cursor: pointer; display: block; font: inherit; padding: 7px 9px; text-align: left; width: 100%; }
-            .wme-ai-closures .group-item:hover, .waic-editor .group-item:hover { border-color: #9aa0a6; }
-            .wme-ai-closures .group-item.selected, .waic-editor .group-item.selected { background: #eef4fe; border-left-color: #1769e0; }
+            .wme-ai-closures .rejected { color: var(--danger-ink); }
+            .wme-ai-closures .proposal-button { background: transparent; border: 0; box-shadow: none; color: var(--ink); margin: 0; padding: 4px; text-align: left; width: 100%; }
+            .wme-ai-closures .proposal-button:hover, .wme-ai-closures .proposal-button.selected { background: var(--accent-tint); box-shadow: none; filter: none; }
+
+            /* ---- Corridor & group items (shared with editor) ---- */
+            .wme-ai-closures .corridor-card, .waic-editor .corridor-card { margin-top: var(--waic-md); }
+            .wme-ai-closures .corridor-head, .waic-editor .corridor-head { margin: 0 0 var(--waic-xs); }
+            .wme-ai-closures .corridor-card .group-list, .waic-editor .corridor-card .group-list { margin-left: var(--waic-md); }
+            .wme-ai-closures .group-list, .waic-editor .group-list { display: flex; flex-direction: column; gap: var(--waic-sm); list-style: none; margin: var(--waic-sm) 0 0; padding: 0; }
+            .wme-ai-closures .group-item, .waic-editor .group-item { background: var(--canvas); border: 1px solid var(--line); border-left: 3px solid transparent; border-radius: var(--r-sm); color: var(--ink); cursor: pointer; display: block; font: inherit; padding: 7px 9px; text-align: left; transition: border-color .12s ease, background-color .12s ease; width: 100%; }
+            .wme-ai-closures .group-item:hover, .waic-editor .group-item:hover { border-color: var(--faint); }
+            .wme-ai-closures .group-item.selected, .waic-editor .group-item.selected { background: var(--accent-tint-soft); border-color: var(--accent-line); border-left-color: var(--accent); }
             .wme-ai-closures .group-item p, .waic-editor .group-item p { margin: 2px 0; }
-            .wme-ai-closures .group-item .hint, .waic-editor .group-item .hint { color: #5f6368; font-size: 12px; }
+            .wme-ai-closures .group-item .hint, .waic-editor .group-item .hint { color: var(--muted); font-size: 12px; }
             .waic-editor .group-row { align-items: stretch; display: flex; gap: 5px; }
             .waic-editor .group-row .group-item { flex: 1 1 auto; }
-            .waic-editor .desc-chip { align-self: center; flex: 0 0 auto; font-size: 11px; padding: 5px 7px; position: relative; }
-            .waic-editor .desc-chip:hover::after { background: #202124; border-radius: 4px; bottom: calc(100% + 5px); color: #fff; content: attr(data-description); font-size: 11px; font-weight: 400; max-width: 300px; padding: 6px 8px; position: absolute; right: 0; text-align: left; white-space: normal; width: max-content; z-index: 3; }
-            .wme-ai-closures .map-review { border: 1px solid #d5d9df; border-radius: 4px; margin-top: 10px; padding: 8px; }
+            .waic-editor .desc-chip { align-self: center; background: var(--neutral-bg); border: 1px solid var(--neutral-line); color: var(--muted); flex: 0 0 auto; font-size: 11px; margin: 0; padding: 5px 8px; position: relative; }
+            .waic-editor .desc-chip:hover { background: var(--neutral-bg-hover); box-shadow: none; filter: none; }
+            .waic-editor .desc-chip:hover::after { background: var(--ink); border-radius: var(--r-sm); bottom: calc(100% + 5px); color: #fff; content: attr(data-description); font-size: 11px; font-weight: 400; max-width: 300px; padding: 6px 8px; position: absolute; right: 0; text-align: left; white-space: normal; width: max-content; z-index: 3; }
+
+            /* ---- Map-review block ---- */
+            .wme-ai-closures .map-review { border: 1px solid var(--line); border-radius: var(--r-md); margin-top: var(--waic-lg); padding: var(--waic-md); }
             .wme-ai-closures .map-review h3 { font-size: 14px; margin: 0 0 5px; }
             .wme-ai-closures .map-review p { margin: 4px 0; }
-            .wme-ai-closures .interpretation { margin-top: 8px; }
-            .wme-ai-closures .interpretation pre { background: #f5f6f7; max-height: 220px; overflow: auto; padding: 7px; white-space: pre-wrap; }
-            .waic-editor { background: #fff; border: 1px solid #c7ccd3; border-radius: 8px; box-shadow: 0 3px 14px #0004; box-sizing: border-box; color: #202124; font: 13px/1.4 sans-serif; left: 50%; max-width: 620px; min-width: 420px; padding: 11px 13px; position: absolute; top: 12px; transform: translateX(-50%); z-index: 1000; }
+
+            /* ============================================================
+               Floating proposal editor (lifts above the map)
+               ============================================================ */
+            .waic-editor { background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); box-sizing: border-box; color: var(--ink); font: 13px/1.45 sans-serif; left: 50%; max-width: 620px; min-width: 420px; padding: 13px 15px; position: absolute; top: 12px; transform: translateX(-50%); z-index: 1000; }
             .waic-editor * { box-sizing: border-box; }
             .waic-editor.fallback { position: fixed; top: 70px; z-index: 10000; }
-            .waic-editor .banner { font-weight: 700; margin: 0 0 5px; }
-            .waic-editor .selection-status, .waic-editor .empty, .waic-editor .instructions { margin: 5px 0; }
-            .waic-editor .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 7px 0; }
-            .waic-editor button { background: #1769e0; border: 0; border-radius: 4px; color: #fff; cursor: pointer; font: inherit; padding: 7px 10px; }
-            .waic-editor button.secondary { background: #5f6368; }
-            .waic-editor button.danger { background: #b3261e; }
-            .waic-editor button:disabled { cursor: default; opacity: .45; }
-            .waic-editor .tab-bar { border-bottom: 1px solid #d5d9df; display: flex; gap: 4px; margin-top: 10px; }
-            .waic-editor .tab-button { background: transparent; border-bottom: 3px solid transparent; border-radius: 0; color: #5f6368; flex: 1; font-weight: 600; }
-            .waic-editor .tab-button.active { border-bottom-color: #1769e0; color: #1769e0; }
-            .waic-editor .proposal-tab-panel { margin-top: 8px; }
-            .waic-editor .corridor-head { align-items: center; background: transparent; color: #202124; display: flex; gap: 6px; margin: 0; padding: 4px 0; text-align: left; width: 100%; }
-            .waic-editor .corridor-head:hover { color: #1769e0; }
-            .waic-editor .corridor-caret { flex: 0 0 auto; width: 10px; }
+            .waic-editor .banner { font-size: 16px; font-weight: 700; letter-spacing: -.2px; margin: 0 0 var(--waic-sm); }
+            .waic-editor .selection-status { color: var(--muted); font-weight: 600; margin: var(--waic-sm) 0; }
+            .waic-editor .instructions { margin: var(--waic-sm) 0; }
+            .waic-editor .actions { display: flex; flex-wrap: wrap; gap: var(--waic-sm); margin: var(--waic-md) 0; }
+            .waic-editor .actions button { margin: 0; }
+            .waic-editor .tab-bar { border-bottom: 1px solid var(--line); display: flex; gap: var(--waic-xs); margin-top: var(--waic-lg); }
+            .waic-editor .tab-button { background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; box-shadow: none; color: var(--muted); flex: 1; font-weight: 600; padding: 7px 4px; }
+            .waic-editor .tab-button:hover { box-shadow: none; color: var(--ink); filter: none; }
+            .waic-editor .tab-button.active { border-bottom-color: var(--accent); color: var(--accent); }
+            .waic-editor .tab-button:focus-visible { border-radius: var(--r-sm) var(--r-sm) 0 0; box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
+            .waic-editor .proposal-tab-panel { margin-top: var(--waic-md); }
+            .waic-editor .corridor-head { align-items: center; background: transparent; border: 0; box-shadow: none; color: var(--ink); cursor: pointer; display: flex; font-weight: 600; gap: var(--waic-sm); margin: 0; padding: 4px 0; text-align: left; width: 100%; }
+            .waic-editor .corridor-head:hover { box-shadow: none; color: var(--accent); filter: none; }
+            .waic-editor .corridor-head:focus-visible { border-radius: var(--r-sm); box-shadow: none; outline: 2px solid var(--accent); outline-offset: 1px; }
+            .waic-editor .corridor-caret { color: var(--muted); flex: 0 0 auto; width: 10px; }
             .waic-editor .corridor-card.collapsed .group-list { display: none; }
-            .waic-editor .rejected { color: #a12622; }
-            .waic-editor .legend { border-top: 1px solid #e0e3e7; color: #4b5056; display: flex; flex-wrap: wrap; font-size: 11px; gap: 5px 12px; margin-top: 8px; padding-top: 7px; }
-            .waic-editor .swatch { color: #d93025; font-size: 15px; font-weight: 700; }
-            .waic-editor .detail { background: #f5f7fa; border-radius: 4px; margin-top: 8px; padding: 7px; }
+            .waic-editor .rejected { color: var(--danger-ink); }
+            .waic-editor .legend { border-top: 1px solid var(--line); color: var(--muted); display: flex; flex-wrap: wrap; font-size: 11px; gap: 5px 12px; margin-top: var(--waic-md); padding-top: 7px; }
+            .waic-editor .swatch { color: #d93025; font-size: 14px; font-weight: 700; }
+            .waic-editor .detail { background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-sm); margin-top: var(--waic-md); padding: 8px; }
             .waic-editor .detail p { margin: 2px 0; }
-            .waic-editor .detail .hint { color: #5f6368; font-size: 12px; }
-            .waic-editor textarea { border: 1px solid #b8bdc4; border-radius: 4px; font: inherit; min-height: 72px; padding: 7px; resize: vertical; width: 100%; }
-            .waic-editor .warning { color: #8a4b00; margin: 5px 0; white-space: pre-wrap; }
-            .waic-editor .error { color: #a12622; margin: 5px 0; white-space: pre-wrap; }
-            .waic-description-overlay { align-items: flex-start; background: #0005; display: flex; inset: 0; justify-content: center; padding-top: 80px; position: fixed; z-index: 10001; }
-            .waic-description-popup { background: #fff; border: 1px solid #c7ccd3; border-radius: 8px; box-shadow: 0 5px 20px #0005; box-sizing: border-box; color: #202124; font: 13px/1.4 sans-serif; max-width: 520px; padding: 13px; width: calc(100% - 30px); }
+            .waic-editor .detail .hint { color: var(--muted); font-size: 12px; }
+            .waic-editor textarea { background: var(--canvas); border: 1px solid var(--line-input); border-radius: var(--r-sm); font: inherit; min-height: 72px; padding: 8px; resize: vertical; transition: border-color .12s ease, box-shadow .12s ease; width: 100%; }
+            .waic-editor textarea:focus, .waic-editor textarea:focus-visible { border-color: var(--accent); box-shadow: var(--focus-ring); outline: none; }
+            .waic-editor .empty { color: var(--muted); }
+
+            /* ============================================================
+               Description modal
+               ============================================================ */
+            .waic-description-overlay { align-items: flex-start; background: rgba(0,0,0,.42); display: flex; inset: 0; justify-content: center; padding-top: 80px; position: fixed; z-index: 10001; }
+            .waic-description-popup { background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-modal); box-sizing: border-box; color: var(--ink); font: 13px/1.45 sans-serif; max-width: 520px; padding: 15px; width: calc(100% - 30px); }
             .waic-description-popup * { box-sizing: border-box; }
-            .waic-description-popup h3 { font-size: 15px; margin: 0 0 5px; }
+            .waic-description-popup h3 { font-size: 14px; font-weight: 700; letter-spacing: -.2px; margin: 0 0 var(--waic-sm); }
             .waic-description-popup p { margin: 4px 0; }
-            .waic-description-popup textarea { border: 1px solid #b8bdc4; border-radius: 4px; font: inherit; min-height: 68px; padding: 7px; resize: vertical; width: 100%; }
-            .waic-description-popup label { display: block; font-weight: 600; margin: 9px 0 4px; }
-            .waic-description-popup .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-            .waic-description-popup button { background: #1769e0; border: 0; border-radius: 4px; color: #fff; cursor: pointer; font: inherit; padding: 7px 10px; }
-            .waic-description-popup button.secondary { background: #5f6368; }
-            .waic-description-popup button:disabled { cursor: default; opacity: .45; }
-            .waic-description-popup .status { color: #5f6368; min-height: 18px; }
-            .waic-description-popup .status.error { color: #a12622; }
+            .waic-description-popup textarea { background: var(--canvas); border: 1px solid var(--line-input); border-radius: var(--r-sm); font: inherit; min-height: 68px; padding: 8px; resize: vertical; transition: border-color .12s ease, box-shadow .12s ease; width: 100%; }
+            .waic-description-popup textarea:focus, .waic-description-popup textarea:focus-visible { border-color: var(--accent); box-shadow: var(--focus-ring); outline: none; }
+            .waic-description-popup label { display: block; font-weight: 600; margin: var(--waic-lg) 0 var(--waic-xs); }
+            .waic-description-popup .actions { display: flex; flex-wrap: wrap; gap: var(--waic-sm); margin-top: var(--waic-md); }
+            .waic-description-popup .actions button { margin: 0; }
+            .waic-description-popup .status { color: var(--muted); min-height: 18px; }
         `;
 
         function element(tagName, attributes = {}, textValue = null) {
@@ -1623,6 +1759,18 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             }
             if (textValue !== null) node.textContent = textValue;
             return node;
+        }
+
+        // Sets a feedback message and stamps its semantic kind so the shared
+        // callout styles color it (info | working | success | warning | error).
+        // Every write to a given status node must go through here, otherwise a
+        // stale variant class would mis-color the next message.
+        const STATUS_KINDS = ["is-info", "is-working", "is-success", "is-warning", "is-error"];
+        function setStatus(node, text, kind = "info") {
+            if (!node) return;
+            node.textContent = text || "";
+            node.classList.remove(...STATUS_KINDS);
+            if (text) node.classList.add(`is-${kind}`);
         }
 
         function eventName(event) {
@@ -2074,25 +2222,29 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 eventSelect.value = String(generatedMteMatch.event.id);
                 generatedMteMatch.record.used = true;
                 eventSelect.dispatchEvent(new Event("change", { bubbles: true }));
-                eventStatus.textContent = `Selected ${generatedMteMatch.record.name}.`;
+                setStatus(eventStatus, `Selected ${generatedMteMatch.record.name}.`, "success");
                 generatedMteMatch = null;
                 useGeneratedMte.hidden = true;
             });
             const refreshEvents = async () => {
-                eventStatus.textContent = "Loading nearby events…";
+                setStatus(eventStatus, "Loading nearby events…", "working");
                 try {
                     const latest = await loadClosureEvents();
                     latestClosureEvents = latest;
                     fillEventOptions(eventSelect, latest);
                     updateGeneratedMteButton(latest);
                     updateSidebarProgress();
-                    eventStatus.textContent = latest.length > 0
-                        ? `${latest.length} nearby event(s) loaded.`
-                        : "No nearby events found.";
+                    setStatus(
+                        eventStatus,
+                        latest.length > 0
+                            ? `${latest.length} nearby event(s) loaded.`
+                            : "No nearby events found.",
+                        latest.length > 0 ? "success" : "info",
+                    );
                     console.info(`${LOG} event dropdown refreshed — ${latest.length} MTE(s) loaded.`);
                 } catch (error) {
                     const message = error instanceof Error ? error.message : "Unknown error";
-                    eventStatus.textContent = `Could not load events: ${message}`;
+                    setStatus(eventStatus, `Could not load events: ${message}`, "error");
                     console.error(`${LOG} event dropdown refresh failed:`, error);
                 }
             };
@@ -2131,7 +2283,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const descModeSelect = element("select", { id: "wme-ai-description-mode" });
             const addCustomInlineButton = element(
                 "button",
-                { type: "button" },
+                { type: "button", className: "secondary" },
                 "+ Add custom text",
             );
             const descModeRow = element("div", { className: "desc-mode-row" });
@@ -2311,7 +2463,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const interpretation = element("div", { className: "interpretation" });
             const closureMapToggle = element(
                 "button",
-                { type: "button", className: "secondary" },
+                { type: "button", className: "accent-soft" },
                 "Open proposal editor",
             );
             closureMapToggle.disabled = true;
@@ -2342,7 +2494,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
             const generateMte = element(
                 "button",
-                { type: "button" },
+                { type: "button", className: "create" },
                 "Generate MTE",
             );
             const applySummary = element(
@@ -3535,7 +3687,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             });
             const actions = element("div", { className: "actions" });
             const save = element("button", { type: "button" }, "Save description");
-            const submit = element("button", { type: "button" }, "Submit AI rewrite");
+            const submit = element("button", { type: "button", className: "accent-soft" }, "Submit AI rewrite");
             const cancel = element("button", { type: "button", className: "secondary" }, "Cancel");
             const setBusy = (busy) => {
                 currentDescription.disabled = busy;
@@ -3551,7 +3703,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 }
                 closeDescriptionPopup();
                 refreshProposalReview();
-                ui.status.textContent = "Description saved for the selected closure group.";
+                setStatus(ui.status, "Description saved for the selected closure group.", "success");
             });
             submit.addEventListener("click", async () => {
                 const prompt = rewritePrompt.value.trim();
@@ -3592,7 +3744,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     }
                     closeDescriptionPopup();
                     refreshProposalReview();
-                    ui.status.textContent = `Updated ${appliedCount} closure description${appliedCount === 1 ? "" : "s"}.`;
+                    setStatus(ui.status, `Updated ${appliedCount} closure description${appliedCount === 1 ? "" : "s"}.`, "success");
                 } catch (error) {
                     setBusy(false);
                     status.classList.add("error");
@@ -3658,14 +3810,14 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             ui.stage3ProgressLabel.textContent = attemptedCount > 0
                 ? `Proposals: ${roadCount}/${attemptedCount}`
                 : "Proposals: 0";
-            ui.stage3Bar.style.width = `${proposalPercent}%`;
+            ui.stage3Bar.style.transform = `scaleX(${proposalPercent / 100})`;
             ui.stage3ProgressTrack.setAttribute("aria-valuemax", String(attemptedCount));
             ui.stage3ProgressTrack.setAttribute("aria-valuenow", String(roadCount));
 
             ui.applyProgressLabel.textContent = roadCount > 0
                 ? `Applied: 0/${roadCount}`
                 : "Applied: 0/0";
-            ui.applyBar.style.width = "0%";
+            ui.applyBar.style.transform = "scaleX(0)";
             ui.applyProgressTrack.setAttribute("aria-valuemax", String(roadCount));
             ui.applyProgressTrack.setAttribute("aria-valuenow", "0");
             ui.applySummary.textContent = `Ready to apply: ${roadCount} road closure(s) across ${corridorCount} corridor(s).`;
@@ -3943,7 +4095,11 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 ].filter(Boolean).join(" ");
                 finishAddSubMode(true);
                 refreshProposalReview();
-                ui.status.textContent = `Added ${validation.proposals.length} closure proposal(s).${warningText ? ` ${warningText}` : ""}`;
+                setStatus(
+                    ui.status,
+                    `Added ${validation.proposals.length} closure proposal(s).${warningText ? ` ${warningText}` : ""}`,
+                    warningText ? "warning" : "success",
+                );
             } catch (error) {
                 addProposeBusy = false;
                 addPanelMessage = error instanceof Error ? error.message : "Could not propose closures.";
@@ -4022,7 +4178,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const remove = element("button", { type: "button", className: "danger" }, "Remove");
             remove.disabled = selectionCount === 0;
             remove.addEventListener("click", removeSelectedProposals);
-            const exit = element("button", { type: "button", className: "secondary" }, "Exit editor");
+            const exit = element("button", { type: "button", className: "forward" }, "Exit editor");
             exit.addEventListener("click", exitEditorMode);
             actions.append(add, switchDirection, remove, exit);
             toolbar.append(actions);
@@ -4302,17 +4458,17 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const prompt = ui.prompt.value.trim();
             const key = ui.keyInput.value.trim();
             if (!prompt) {
-                ui.eventStatus.textContent = "Enter a closure request first.";
+                setStatus(ui.eventStatus, "Enter a closure request first.", "warning");
                 return;
             }
             if (!key) {
-                ui.eventStatus.textContent = "Enter an OpenAI API key. Saving it is optional.";
+                setStatus(ui.eventStatus, "Enter an OpenAI API key. Saving it is optional.", "warning");
                 return;
             }
 
             const existingEventIds = new Set(latestClosureEvents.map((event) => String(event.id)));
             ui.generateMte.disabled = true;
-            ui.eventStatus.textContent = "Generating MTE details with OpenAI…";
+            setStatus(ui.eventStatus, "Generating MTE details with OpenAI…", "working");
             try {
                 const rawMetadata = await callOpenAIMte(
                     prompt,
@@ -4325,9 +4481,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         `${LOG} generated MTE name exceeded WME's 25-character cap; truncated`,
                         { original: normalized.originalName, name: normalized.metadata.name },
                     );
-                    ui.eventStatus.textContent = `MTE name was truncated to “${normalized.metadata.name}”. Opening WME's native event form…`;
+                    setStatus(ui.eventStatus, `MTE name was truncated to “${normalized.metadata.name}”. Opening WME's native event form…`, "warning");
                 } else {
-                    ui.eventStatus.textContent = "Opening WME's native event form…";
+                    setStatus(ui.eventStatus, "Opening WME's native event form…", "working");
                 }
 
                 await injectMajorTrafficEvent(normalized.metadata);
@@ -4339,10 +4495,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 const truncationNotice = normalized.nameWasTruncated
                     ? ` The name was truncated to “${normalized.metadata.name}” to meet WME's 25-character limit.`
                     : "";
-                ui.eventStatus.textContent = `Generated unsaved MTE “${normalized.metadata.name}”. Draw its impact area, optionally add a website, and save it with WME's native Save.${truncationNotice} Return here and focus the event dropdown to refresh it.`;
+                setStatus(ui.eventStatus, `Generated unsaved MTE “${normalized.metadata.name}”. Draw its impact area, optionally add a website, and save it with WME's native Save.${truncationNotice} Return here and focus the event dropdown to refresh it.`, "success");
             } catch (error) {
                 const message = error instanceof Error ? error.message : "MTE generation failed.";
-                ui.eventStatus.textContent = message;
+                setStatus(ui.eventStatus, message, "error");
                 console.error(`${LOG} MTE generation failed:`, error);
             } finally {
                 ui.generateMte.disabled = false;
@@ -4353,11 +4509,11 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const prompt = ui.prompt.value.trim();
             const key = ui.keyInput.value.trim();
             if (!prompt) {
-                ui.status.textContent = "Enter a closure request first.";
+                setStatus(ui.status, "Enter a closure request first.", "warning");
                 return;
             }
             if (!key) {
-                ui.status.textContent = "Enter an OpenAI API key. Saving it is optional.";
+                setStatus(ui.status, "Enter an OpenAI API key. Saving it is optional.", "warning");
                 return;
             }
             ui.regenerateWarning.hidden = true;
@@ -4368,7 +4524,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             }
             const generationMapCenter = sdk.Map.getMapCenter();
             ui.generate.disabled = true;
-            ui.status.textContent = "Gathering segments from the loaded viewport…";
+            setStatus(ui.status, "Gathering segments from the loaded viewport…", "working");
             try {
                 const context = await buildContext();
                 if (context.counts.total === 0) {
@@ -4381,9 +4537,13 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     );
                 }
                 const excluded = context.counts.blocked + context.counts.cantVerify;
-                ui.status.textContent = `Parsing road ranges against ${context.counts.allowed} closable segment(s)`
-                    + (excluded > 0 ? ` (${excluded} excluded: no EDIT_CLOSURES permission)` : "")
-                    + "…";
+                setStatus(
+                    ui.status,
+                    `Parsing road ranges against ${context.counts.allowed} closable segment(s)`
+                        + (excluded > 0 ? ` (${excluded} excluded: no EDIT_CLOSURES permission)` : "")
+                        + "…",
+                    "working",
+                );
                 const parsedIntent = await callOpenAI(
                     prompt,
                     ui.modelSelect.value,
@@ -4443,11 +4603,15 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     ui.setStage3Expanded(true);
                     ui.setStage4Expanded(true);
                 }
-                ui.status.textContent = validation.ok
-                    ? `Resolved ${validation.proposals.length} directional closure proposal(s) through the loaded road graph. Nothing has been changed on the map.`
-                    : "Some road ranges could not be resolved safely. Review the map and warnings; nothing has been changed.";
+                setStatus(
+                    ui.status,
+                    validation.ok
+                        ? `Resolved ${validation.proposals.length} directional closure proposal(s) through the loaded road graph. Nothing has been changed on the map.`
+                        : "Some road ranges could not be resolved safely. Review the map and warnings; nothing has been changed.",
+                    validation.ok ? "success" : "warning",
+                );
             } catch (error) {
-                ui.status.textContent = error instanceof Error ? error.message : "Proposal generation failed.";
+                setStatus(ui.status, error instanceof Error ? error.message : "Proposal generation failed.", "error");
             } finally {
                 ui.generate.disabled = false;
             }
@@ -4455,7 +4619,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
         async function runApply() {
             if (activeValidation.proposals.length === 0) {
-                ui.applyStatus.textContent = "No proposals to apply.";
+                setStatus(ui.applyStatus, "No proposals to apply.", "warning");
                 return;
             }
 
@@ -4467,18 +4631,18 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             releaseEditingLock();
             const mode = sdk.Editing.getCurrentSaveMode();
             if (mode === "SUGGESTING") {
-                ui.applyStatus.textContent = "You're in Suggestions mode — closures can't be applied. Switch WME to Editing mode and try again.";
+                setStatus(ui.applyStatus, "You're in Suggestions mode — closures can't be applied. Switch WME to Editing mode and try again.", "error");
                 if (editorModeActive) acquireEditingLock();
                 return;
             }
             if (mode === "DISALLOWED") {
-                ui.applyStatus.textContent = "Editing isn't allowed here — check that you have closure permissions and aren't in a read-only area.";
+                setStatus(ui.applyStatus, "Editing isn't allowed here — check that you have closure permissions and aren't in a read-only area.", "error");
                 if (editorModeActive) acquireEditingLock();
                 return;
             }
 
             ui.apply.disabled = true;
-            ui.applyStatus.textContent = "Applying…";
+            setStatus(ui.applyStatus, "Applying…", "working");
             let applySucceeded = false;
             try {
                 const nodeModel = Pure.nodes.model(
@@ -4499,7 +4663,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 });
 
                 ui.applyProgressLabel.textContent = `Applied: 0/${requests.length}`;
-                ui.applyBar.style.width = "0%";
+                ui.applyBar.style.transform = "scaleX(0)";
                 ui.applyProgressTrack.setAttribute("aria-valuemax", String(requests.length));
                 ui.applyProgressTrack.setAttribute("aria-valuenow", "0");
 
@@ -4513,7 +4677,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                         const appliedPercent = requests.length > 0
                             ? Math.round((appliedCount / requests.length) * 100)
                             : 0;
-                        ui.applyBar.style.width = `${appliedPercent}%`;
+                        ui.applyBar.style.transform = `scaleX(${appliedPercent / 100})`;
                         ui.applyProgressLabel.textContent = `Applied: ${appliedCount}/${requests.length}`;
                         ui.applyProgressTrack.setAttribute("aria-valuenow", String(appliedCount));
                     } catch (error) {
@@ -4537,19 +4701,19 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     const message = saveError instanceof Error
                         ? saveError.message
                         : String(saveError);
-                    ui.applyStatus.textContent = `Added closures but saving failed: ${message}. Nothing was saved — reload WME to discard, or fix the error and re-save.`;
+                    setStatus(ui.applyStatus, `Added closures but saving failed: ${message}. Nothing was saved — reload WME to discard, or fix the error and re-save.`, "error");
                     console.error(`${LOG} closure save failed:`, saveError);
                     if (failures.length > 0) {
                         console.error(`${LOG} closure application failures:`, failures);
                     }
                 } else if (failures.length > 0) {
-                    ui.applyStatus.textContent = `Applied ${appliedCount} of ${requests.length}; ${failures.length} failed. See console for details.`;
+                    setStatus(ui.applyStatus, `Applied ${appliedCount} of ${requests.length}; ${failures.length} failed. See console for details.`, "warning");
                     console.error(`${LOG} closure application failures:`, failures);
                 } else if (appliedCount > 0) {
                     const skippedMessage = skipped.length > 0
                         ? ` Skipped ${skipped.length} proposal(s) whose segments were not loaded.`
                         : "";
-                    ui.applyStatus.textContent = `Applied ${appliedCount} closure(s) and saved.${skippedMessage}`;
+                    setStatus(ui.applyStatus, `Applied ${appliedCount} closure(s) and saved.${skippedMessage}`, "success");
                     applySucceeded = true;
                     exitEditorMode();
                     activeValidation = { ok: true, proposals: [], errors: [] };
@@ -4557,15 +4721,19 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     refreshProposalReview();
                     updateSidebarProgress();
                 } else {
-                    ui.applyStatus.textContent = skipped.length > 0
-                        ? `No closures were applied; ${skipped.length} proposal(s) were skipped because their segments were not loaded.`
-                        : "No closures were applied.";
+                    setStatus(
+                        ui.applyStatus,
+                        skipped.length > 0
+                            ? `No closures were applied; ${skipped.length} proposal(s) were skipped because their segments were not loaded.`
+                            : "No closures were applied.",
+                        "warning",
+                    );
                 }
 
                 if (!applySucceeded && editorModeActive) acquireEditingLock();
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
-                ui.applyStatus.textContent = `Could not apply closures: ${message}`;
+                setStatus(ui.applyStatus, `Could not apply closures: ${message}`, "error");
                 console.error(`${LOG} closure application failed:`, error);
                 if (editorModeActive) acquireEditingLock();
             } finally {
