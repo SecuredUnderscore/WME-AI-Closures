@@ -97,6 +97,48 @@ test("WME local time rejects impossible calendar values", () => {
     );
 });
 
+test("WME command compatibility prefers the legacy W.commands alias", () => {
+    const legacy = { request() {} };
+    const radio = {
+        channel() {
+            assert.fail("Backbone.Radio fallback should not run when W.commands is available");
+        },
+    };
+
+    assert.equal(
+        Pure.wmeCompatibility.resolveCommands({ Backbone: { Radio: radio } }, { commands: legacy }),
+        legacy,
+    );
+});
+
+test("WME command compatibility resolves the current Backbone.Radio channel", () => {
+    const commands = { request() {} };
+    const requestedChannels = [];
+    const page = {
+        Backbone: {
+            Radio: {
+                channel(name) {
+                    requestedChannels.push(name);
+                    return commands;
+                },
+            },
+        },
+    };
+
+    assert.equal(Pure.wmeCompatibility.resolveCommands(page, {}), commands);
+    assert.deepEqual(requestedChannels, ["commands"]);
+});
+
+test("WME command compatibility fails closed when no request channel exists", () => {
+    assert.equal(Pure.wmeCompatibility.resolveCommands({}, {}), null);
+    assert.equal(
+        Pure.wmeCompatibility.resolveCommands({
+            Backbone: { Radio: { channel: () => ({}) } },
+        }, {}),
+        null,
+    );
+});
+
 test("schedule expansion supports one-off, weekday, overnight, and bounded recurring closures", () => {
     const single = Pure.schedule.expand(
         "2026-08-01 13:00",

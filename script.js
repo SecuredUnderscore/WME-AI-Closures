@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME AI Closures
 // @namespace    secured/wme-ai-closures
-// @version      0.3.0
+// @version      0.3.1
 // @match        https://*.waze.com/*editor*
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -197,6 +197,19 @@ const Pure = (() => {
                     autoClosed: sortedSegmentIds.length >= 2,
                 };
             });
+    }
+
+    function resolveWmeCommands(page, wme = page?.W) {
+        // WME historically exposed the Backbone.Radio command channel as
+        // W.commands. Current builds still use the same channel internally but
+        // no longer attach that alias to W.
+        const legacyCommands = wme?.commands;
+        if (typeof legacyCommands?.request === "function") return legacyCommands;
+
+        const radio = page?.Backbone?.Radio;
+        if (typeof radio?.channel !== "function") return null;
+        const commands = radio.channel("commands");
+        return typeof commands?.request === "function" ? commands : null;
     }
 
     const LOCAL_DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
@@ -1350,6 +1363,7 @@ const Pure = (() => {
         corridor: Object.freeze({ normalizeRoadName, resolve: resolveCorridorIntents }),
         nodes: Object.freeze({ model: nodeClosureModel }),
         apply: Object.freeze({ buildRoadClosureRequests }),
+        wmeCompatibility: Object.freeze({ resolveCommands: resolveWmeCommands }),
     });
 })();
 
@@ -1360,7 +1374,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
     // The real page window is `unsafeWindow` (see SDK docs → Troubleshooting).
     const pageWindow = (typeof unsafeWindow !== "undefined") ? unsafeWindow : window;
 
-    console.info(`${LOG} userscript loaded (v0.3.0). Waiting for WME SDK…`, {
+    console.info(`${LOG} userscript loaded (v0.3.1). Waiting for WME SDK…`, {
         hasUnsafeWindow: typeof unsafeWindow !== "undefined",
         hasSdkInitialized: typeof pageWindow.SDK_INITIALIZED !== "undefined",
         hasGetWmeSdk: typeof pageWindow.getWmeSdk,
@@ -3133,13 +3147,15 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
             let requestMteShow;
             try {
-                const commands = wme.commands;
-                if (!commands || typeof commands.request !== "function") {
-                    throw new Error("W.commands.request is unavailable");
+                const commands = Pure.wmeCompatibility.resolveCommands(pageWindow, wme);
+                if (!commands) {
+                    throw new Error(
+                        "neither W.commands nor Backbone.Radio's commands channel is available",
+                    );
                 }
                 requestMteShow = (mteId) => commands.request("mtes:show", mteId);
             } catch (error) {
-                throw internalMteError("access W.commands.request for the native MTE form", error);
+                throw internalMteError("access WME's command channel for the native MTE form", error);
             }
 
             let MteClass = cachedMteClass;
@@ -3280,6 +3296,11 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             try {
                 if (typeof mte.getID !== "function") throw new Error("MajorTrafficEvent.getID is unavailable");
                 mteId = mte.getID();
+                // The mtes:show responder belongs to WME's Events list component.
+                // Mount that component even when the creation classes came from
+                // our cache and the user is currently on this script's tab.
+                await ensureNativeCreateEventButton();
+                await sleep(0);
                 await Promise.resolve(requestMteShow(mteId));
             } catch (error) {
                 try {
