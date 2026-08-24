@@ -730,7 +730,7 @@ test("expandDirections creates the directional units for each proposal direction
     );
 });
 
-test("road closure requests build one forward request", () => {
+test("one-way forward requests cannot carry a node closure", () => {
     const proposal = validatedRoadProposal({
         direction: "FORWARD",
         eventId: "event-1",
@@ -746,7 +746,7 @@ test("road closure requests build one forward request", () => {
         requests: [{
             description: "Parade closure",
             endDate: Date.UTC(2026, 7, 1, 15, 0),
-            fromNodeClosed: true,
+            fromNodeClosed: false,
             isForward: true,
             isPermanent: false,
             segmentId: 123,
@@ -757,7 +757,7 @@ test("road closure requests build one forward request", () => {
     });
 });
 
-test("road closure requests build one reverse request from the to-node", () => {
+test("one-way reverse requests cannot carry a node closure", () => {
     const seenNodeIds = [];
     const result = Pure.apply.buildRoadClosureRequests({
         proposals: [validatedRoadProposal({ direction: "REVERSE" })],
@@ -771,17 +771,21 @@ test("road closure requests build one reverse request from the to-node", () => {
 
     assert.equal(result.requests.length, 1);
     assert.equal(result.requests[0].isForward, false);
-    assert.equal(result.requests[0].fromNodeClosed, true);
-    assert.deepEqual(seenNodeIds, [20]);
+    assert.equal(result.requests[0].fromNodeClosed, false);
+    assert.deepEqual(seenNodeIds, []);
 });
 
 test("road closure requests expand BOTH and resolve each travel-start node", () => {
     const seenNodeIds = [];
+    const seenProposalIndexes = [];
+    const twoWayProposal = validatedRoadProposal({ direction: "BOTH" });
     const result = Pure.apply.buildRoadClosureRequests({
-        proposals: [validatedRoadProposal({ direction: "BOTH" })],
+        proposals: [twoWayProposal],
         segmentNodes: new Map([[123, { fromNodeId: 10, toNodeId: 20 }]]),
-        isNodeClosed: (nodeId) => {
+        isNodeClosed: (nodeId, proposal, proposalIndex) => {
             seenNodeIds.push(nodeId);
+            assert.equal(proposal, twoWayProposal);
+            seenProposalIndexes.push(proposalIndex);
             return nodeId === 20;
         },
         isPermanent: true,
@@ -798,6 +802,7 @@ test("road closure requests expand BOTH and resolve each travel-start node", () 
         ],
     );
     assert.deepEqual(seenNodeIds, [10, 20]);
+    assert.deepEqual(seenProposalIndexes, [0, 0]);
 });
 
 test("road closure request apply overrides proposal permanence", () => {
@@ -1060,7 +1065,7 @@ test("corridor resolution emits separate base and override exception groups", ()
     ));
 });
 
-test("node closure model counts distinct proposed incident segments", () => {
+test("node closure model counts only two-way proposed incident segments", () => {
     const segmentIndex = new Map([
         [1, { fromNodeId: 10, toNodeId: 20 }],
         [2, { fromNodeId: 20, toNodeId: 30 }],
@@ -1072,9 +1077,50 @@ test("node closure model counts distinct proposed incident segments", () => {
     ];
 
     assert.deepEqual(Pure.nodes.model(proposals, segmentIndex), [
-        { nodeId: 10, incidentSegmentIds: [1], count: 1, autoClosed: false },
-        { nodeId: 20, incidentSegmentIds: [1, 2], count: 2, autoClosed: true },
-        { nodeId: 30, incidentSegmentIds: [2], count: 1, autoClosed: false },
+        {
+            nodeId: 10,
+            incidentSegmentIds: [1],
+            proposalIndexes: [0],
+            count: 1,
+            autoClosed: false,
+        },
+        {
+            nodeId: 20,
+            incidentSegmentIds: [1],
+            proposalIndexes: [0],
+            count: 1,
+            autoClosed: false,
+        },
+    ]);
+});
+
+test("node closure model exposes handles only for selected two-way proposals", () => {
+    const segmentIndex = new Map([
+        [1, { fromNodeId: 10, toNodeId: 20 }],
+        [2, { fromNodeId: 20, toNodeId: 30 }],
+    ]);
+    const proposals = [
+        validRoadProposal({ segmentId: 1, direction: "BOTH" }),
+        validRoadProposal({ segmentId: 2, direction: "BOTH" }),
+        validRoadProposal({ segmentId: 1, direction: "FORWARD" }),
+    ];
+
+    assert.deepEqual(Pure.nodes.model(proposals, segmentIndex, new Set()), []);
+    assert.deepEqual(Pure.nodes.model(proposals, segmentIndex, new Set([1, 2])), [
+        {
+            nodeId: 20,
+            incidentSegmentIds: [2],
+            proposalIndexes: [1],
+            count: 1,
+            autoClosed: false,
+        },
+        {
+            nodeId: 30,
+            incidentSegmentIds: [2],
+            proposalIndexes: [1],
+            count: 1,
+            autoClosed: false,
+        },
     ]);
 });
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME AI Closures
 // @namespace    secured/wme-ai-closures
-// @version      0.3.1
+// @version      0.3.2
 // @match        https://*.waze.com/*editor*
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -127,22 +127,31 @@ const Pure = (() => {
             return undefined;
         };
 
-        for (const proposal of proposals) {
+        proposals.forEach((proposal, proposalIndex) => {
             const segmentId = proposal?.segmentId;
             const nodes = getSegmentNodes(segmentId);
             if (!nodes || typeof nodes !== "object") {
                 skipped.push({ segmentId, reason: "segment not loaded" });
-                continue;
+                return;
             }
             for (const unit of expandDirections(proposal)) {
                 const travelStartNodeId = unit.isForward
                     ? nodes.fromNodeId
                     : nodes.toNodeId;
                 let fromNodeClosed = false;
-                try {
-                    fromNodeClosed = Boolean(resolveNodeClosed(travelStartNodeId));
-                } catch (_error) {
-                    fromNodeClosed = false;
+                // WME only supports node closures on a two-way road closure.
+                // Keep this as an apply-time invariant so stale or malformed UI
+                // state can never leak a node closure onto a one-way request.
+                if (proposal?.direction === "BOTH") {
+                    try {
+                        fromNodeClosed = Boolean(resolveNodeClosed(
+                            travelStartNodeId,
+                            proposal,
+                            proposalIndex,
+                        ));
+                    } catch (_error) {
+                        fromNodeClosed = false;
+                    }
                 }
                 requests.push({
                     description: typeof proposal?.description === "string"
@@ -159,32 +168,43 @@ const Pure = (() => {
                         : (proposal?.eventId ?? null),
                 });
             }
-        }
+        });
 
         return { requests, skipped };
     }
 
-    function nodeClosureModel(proposals, segmentIndex) {
+    function nodeClosureModel(proposals, segmentIndex, includedIndexes = null) {
         const incidentSegmentIdsByNode = new Map();
+        const proposalIndexesByNode = new Map();
         if (!Array.isArray(proposals)) return [];
+        const includeProposal = includedIndexes instanceof Set
+            ? (index) => includedIndexes.has(index)
+            : () => true;
 
         const getSegment = (segmentId) => {
             if (segmentIndex instanceof Map) return segmentIndex.get(segmentId);
             if (segmentIndex && typeof segmentIndex === "object") return segmentIndex[segmentId];
             return undefined;
         };
-        for (const proposal of proposals) {
-            if (!proposal || !Number.isFinite(proposal.segmentId)) continue;
+        proposals.forEach((proposal, proposalIndex) => {
+            // A node marker represents fromNodeClosed, which WME exposes only
+            // for two-way closures. One-way proposals must not contribute a
+            // marker even when another proposal touches the same physical node.
+            if (!includeProposal(proposalIndex)
+                || proposal?.direction !== "BOTH"
+                || !Number.isFinite(proposal.segmentId)) return;
             const segment = getSegment(proposal.segmentId);
-            if (!segment) continue;
+            if (!segment) return;
             for (const nodeId of [segment.fromNodeId, segment.toNodeId]) {
                 if (!Number.isFinite(nodeId)) continue;
                 if (!incidentSegmentIdsByNode.has(nodeId)) {
                     incidentSegmentIdsByNode.set(nodeId, new Set());
+                    proposalIndexesByNode.set(nodeId, []);
                 }
                 incidentSegmentIdsByNode.get(nodeId).add(proposal.segmentId);
+                proposalIndexesByNode.get(nodeId).push(proposalIndex);
             }
-        }
+        });
 
         return [...incidentSegmentIdsByNode.entries()]
             .sort(([leftNodeId], [rightNodeId]) => leftNodeId - rightNodeId)
@@ -193,6 +213,7 @@ const Pure = (() => {
                 return {
                     nodeId,
                     incidentSegmentIds: sortedSegmentIds,
+                    proposalIndexes: proposalIndexesByNode.get(nodeId),
                     count: sortedSegmentIds.length,
                     autoClosed: sortedSegmentIds.length >= 2,
                 };
@@ -1428,8 +1449,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         let shiftDown = false;
         let ctrlDown = false;
         let proposalSegmentIndex = new Map();
+        // Node state belongs to an individual proposal, not to the physical
+        // node globally. This keeps overlapping one-way and two-way proposals
+        // independent even when they use the same segment and nodes.
         const nodeClosedOverrides = new Map();
         let currentNodeDescriptors = new Map();
+        let currentAutoClosedByNode = new Map();
         let descriptionPopup = null;
         const MTE_CATEGORIES = [
             "CONCERT",
@@ -1874,6 +1899,25 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         let mapSegmentSelectedHandler = () => {};
         let nodeSelectedHandler = () => {};
 
+        function nodeClosedOverride(proposal, nodeId) {
+            const overrides = nodeClosedOverrides.get(proposal);
+            return overrides?.has(nodeId) ? overrides.get(nodeId) : undefined;
+        }
+
+        function effectiveNodeClosed(proposal, nodeId, autoClosed) {
+            const override = nodeClosedOverride(proposal, nodeId);
+            return override === undefined ? Boolean(autoClosed) : override;
+        }
+
+        function setNodeClosedOverride(proposal, nodeId, closed) {
+            let overrides = nodeClosedOverrides.get(proposal);
+            if (!overrides) {
+                overrides = new Map();
+                nodeClosedOverrides.set(proposal, overrides);
+            }
+            overrides.set(nodeId, Boolean(closed));
+        }
+
         function ensureProposalLayer() {
             if (proposalLayerInitialized) return;
             sdk.Map.addLayer({
@@ -2061,20 +2105,41 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 }
             }
 
-            const nodeModel = Pure.nodes.model(proposals, proposalSegmentIndex);
-            const activeNodeIds = new Set(nodeModel.map((descriptor) => descriptor.nodeId));
-            for (const nodeId of nodeClosedOverrides.keys()) {
-                if (!activeNodeIds.has(nodeId)) nodeClosedOverrides.delete(nodeId);
+            const activeTwoWayProposals = new Set(proposals.filter((proposal) => (
+                proposal?.direction === "BOTH"
+            )));
+            for (const proposal of nodeClosedOverrides.keys()) {
+                if (!activeTwoWayProposals.has(proposal)) nodeClosedOverrides.delete(proposal);
             }
+
+            const allNodeModel = Pure.nodes.model(proposals, proposalSegmentIndex);
+            currentAutoClosedByNode = new Map(allNodeModel.map((descriptor) => (
+                [descriptor.nodeId, descriptor.autoClosed]
+            )));
+            // Node controls are contextual editing handles. With no selected
+            // proposal there is nothing to edit; with a mixed selection only
+            // its two-way proposals are eligible and represented here.
+            const nodeModel = Pure.nodes.model(
+                proposals,
+                proposalSegmentIndex,
+                selectedIndexes,
+            );
             currentNodeDescriptors = new Map(nodeModel.map((descriptor) => (
                 [descriptor.nodeId, descriptor]
             )));
             for (const descriptor of nodeModel) {
                 const coordinate = nodeCoordinates.get(descriptor.nodeId);
                 if (!coordinate) continue;
-                const closed = nodeClosedOverrides.has(descriptor.nodeId)
-                    ? nodeClosedOverrides.get(descriptor.nodeId)
-                    : descriptor.autoClosed;
+                const autoClosed = Boolean(currentAutoClosedByNode.get(descriptor.nodeId));
+                const closed = descriptor.proposalIndexes.length > 0
+                    && descriptor.proposalIndexes.every((proposalIndex) => {
+                        const proposal = proposals[proposalIndex];
+                        return proposal && effectiveNodeClosed(
+                            proposal,
+                            descriptor.nodeId,
+                            autoClosed,
+                        );
+                    });
                 const id = `node-${descriptor.nodeId}`;
                 featureNodeIds.set(id, descriptor.nodeId);
                 features.push({
@@ -3916,8 +3981,8 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 element("span", {}, "Legend:"),
                 element("span", {}, "🔴 red line = closure"),
                 element("span", {}, "▲ arrow = travel direction"),
-                element("span", {}, "● solid = closed junction (click to toggle)"),
-                element("span", {}, "○ hollow = open junction (click to toggle)"),
+                element("span", {}, "● solid = closed junction on selected two-way closure"),
+                element("span", {}, "○ hollow = open junction on selected two-way closure"),
             );
             container.append(legend);
         }
@@ -4428,11 +4493,25 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
         function toggleNodeClosure(nodeId) {
             const descriptor = currentNodeDescriptors.get(nodeId);
-            if (!descriptor) return;
-            const currentEffective = nodeClosedOverrides.has(nodeId)
-                ? nodeClosedOverrides.get(nodeId)
-                : descriptor.autoClosed;
-            nodeClosedOverrides.set(nodeId, !currentEffective);
+            if (!descriptor || selectedProposalIndexes.size === 0) return;
+            const proposalIndexes = descriptor.proposalIndexes.filter((proposalIndex) => (
+                selectedProposalIndexes.has(proposalIndex)
+                && activeValidation.proposals[proposalIndex]?.direction === "BOTH"
+            ));
+            if (proposalIndexes.length === 0) return;
+            const autoClosed = Boolean(currentAutoClosedByNode.get(nodeId));
+            const allClosed = proposalIndexes.every((proposalIndex) => effectiveNodeClosed(
+                activeValidation.proposals[proposalIndex],
+                nodeId,
+                autoClosed,
+            ));
+            for (const proposalIndex of proposalIndexes) {
+                setNodeClosedOverride(
+                    activeValidation.proposals[proposalIndex],
+                    nodeId,
+                    !allClosed,
+                );
+            }
             refreshProposalReview();
         }
 
@@ -4673,9 +4752,11 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 const autoClosedByNode = new Map(nodeModel.map((descriptor) => (
                     [descriptor.nodeId, descriptor.autoClosed]
                 )));
-                const isNodeClosed = (nodeId) => nodeClosedOverrides.has(nodeId)
-                    ? nodeClosedOverrides.get(nodeId)
-                    : Boolean(autoClosedByNode.get(nodeId));
+                const isNodeClosed = (nodeId, proposal) => effectiveNodeClosed(
+                    proposal,
+                    nodeId,
+                    autoClosedByNode.get(nodeId),
+                );
                 const { requests, skipped } = Pure.apply.buildRoadClosureRequests({
                     proposals: activeValidation.proposals,
                     segmentNodes: proposalSegmentIndex,
