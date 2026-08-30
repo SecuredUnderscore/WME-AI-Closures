@@ -1257,3 +1257,69 @@ test("corridor resolution refuses similarly short candidates near the same map c
     assert.equal(result.proposals.length, 0);
     assert.match(result.errors.join("\n"), /multiple similarly short nearby/i);
 });
+
+function oneWaySegment(id, fromNodeId, toNodeId, aliases, coordinates, isForward, length = 100) {
+    return {
+        id,
+        fromNodeId,
+        toNodeId,
+        aliases,
+        geometry: { type: "LineString", coordinates },
+        length,
+        isAtoB: isForward,
+        isBtoA: !isForward,
+        isTwoWay: false,
+        closable: true,
+    };
+}
+
+function dividedRoadGraph() {
+    // Two parallel one-way carriageways ~22 m apart (0.0002 deg latitude),
+    // both named Main Street, both meeting First Avenue (west) and Third Avenue
+    // (east). The carriageways form two disconnected corridor components.
+    return [
+        // Eastbound carriageway (north side): node 10 -> node 11.
+        oneWaySegment(1, 10, 11, ["Main Street"],
+            [[-123.010, 49.0002], [-123.000, 49.0002]], true),
+        // Westbound carriageway (south side): travel east -> west (B -> A).
+        oneWaySegment(2, 20, 21, ["Main Street"],
+            [[-123.010, 49.0000], [-123.000, 49.0000]], false),
+        // First Avenue links the two west-end nodes.
+        segment(20, 10, 20, ["First Avenue"],
+            [[-123.010, 49.0002], [-123.010, 49.0000]]),
+        // Third Avenue links the two east-end nodes.
+        segment(21, 11, 21, ["Third Avenue"],
+            [[-123.000, 49.0002], [-123.000, 49.0000]]),
+    ];
+}
+
+test("corridor resolution closes both carriageways of a divided road (BOTH)", () => {
+    const intent = { ...roadRangeIntent(), direction: "BOTH" };
+    const result = Pure.corridor.resolve(
+        [intent],
+        dividedRoadGraph(),
+        { mapCenter: { lon: -123.005, lat: 49.0001 } },
+    );
+
+    assert.deepEqual(result.errors, [], JSON.stringify(result, null, 2));
+    const bySegment = new Map(result.proposals.map((p) => [p.segmentId, p.direction]));
+    assert.equal(bySegment.size, 2);
+    // Each one-way carriageway closes in its sole travel direction.
+    assert.equal(bySegment.get(1), "FORWARD");
+    assert.equal(bySegment.get(2), "REVERSE");
+});
+
+test("corridor resolution closes one carriageway for a directional closure", () => {
+    const intent = { ...roadRangeIntent(), direction: "FROM_TO" };
+    const result = Pure.corridor.resolve(
+        [intent],
+        dividedRoadGraph(),
+        { mapCenter: { lon: -123.005, lat: 49.0001 } },
+    );
+
+    assert.deepEqual(result.errors, [], JSON.stringify(result, null, 2));
+    const segmentIds = new Set(result.proposals.map((p) => p.segmentId));
+    // First -> Third travels eastbound, which exists only on carriageway 1.
+    assert.deepEqual([...segmentIds], [1]);
+    assert.ok(result.proposals.every((p) => p.direction === "FORWARD"));
+});

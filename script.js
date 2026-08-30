@@ -978,6 +978,78 @@ const Pure = (() => {
         ), Infinity);
     }
 
+    // A divided road is drawn in WME as two parallel one-way carriageways that
+    // carry the same name and meet the same cross streets. Their perpendicular
+    // separation (a median strip's width, tens of metres) is far smaller than
+    // the block spacing that separates two genuinely distinct roads, so we use
+    // that separation to tell "opposite carriageway" from "different corridor".
+    const DIVIDED_ROAD_SEPARATION_METERS = 45;
+
+    function pathVertexCoordinates(path) {
+        const coordinates = [];
+        for (const edge of path) {
+            const points = edge.segment.geometry?.coordinates;
+            if (!Array.isArray(points)) continue;
+            for (const point of points) {
+                if (Array.isArray(point)
+                    && Number.isFinite(point[0]) && Number.isFinite(point[1])) {
+                    coordinates.push(point);
+                }
+            }
+        }
+        return coordinates;
+    }
+
+    function pointToPolylineMeters(point, projectedPolyline) {
+        if (projectedPolyline.length === 0) return Infinity;
+        if (projectedPolyline.length === 1) {
+            return Math.hypot(point.x - projectedPolyline[0].x, point.y - projectedPolyline[0].y);
+        }
+        let shortestDistance = Infinity;
+        for (let index = 1; index < projectedPolyline.length; index += 1) {
+            const start = projectedPolyline[index - 1];
+            const end = projectedPolyline[index];
+            const dx = end.x - start.x;
+            const dy = end.y - start.y;
+            const lengthSquared = dx * dx + dy * dy;
+            const fraction = lengthSquared === 0
+                ? 0
+                : Math.max(0, Math.min(1,
+                    ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared));
+            shortestDistance = Math.min(
+                shortestDistance,
+                Math.hypot(point.x - (start.x + fraction * dx), point.y - (start.y + fraction * dy)),
+            );
+        }
+        return shortestDistance;
+    }
+
+    // Median perpendicular separation between two paths, projected onto a local
+    // equirectangular plane. Median (not max) tolerates the carriageways
+    // converging where they meet the shared cross-street intersections.
+    function pathSeparationMeters(pathA, pathB) {
+        const coordinatesA = pathVertexCoordinates(pathA);
+        const coordinatesB = pathVertexCoordinates(pathB);
+        if (coordinatesA.length === 0 || coordinatesB.length === 0) return Infinity;
+
+        const earthRadiusMeters = 6371008.8;
+        const radiansPerDegree = Math.PI / 180;
+        const referenceLat = (coordinatesA[0][1] + coordinatesB[0][1]) / 2;
+        const longitudeScale = Math.cos(referenceLat * radiansPerDegree);
+        const project = (coordinate) => ({
+            x: coordinate[0] * radiansPerDegree * earthRadiusMeters * longitudeScale,
+            y: coordinate[1] * radiansPerDegree * earthRadiusMeters,
+        });
+        const projectedA = coordinatesA.map(project);
+        const projectedB = coordinatesB.map(project);
+
+        const separations = [
+            ...projectedA.map((point) => pointToPolylineMeters(point, projectedB)),
+            ...projectedB.map((point) => pointToPolylineMeters(point, projectedA)),
+        ].sort((left, right) => left - right);
+        return separations[Math.floor(separations.length / 2)];
+    }
+
     function resolveCorridorIntents(intents, segmentRecords, options = {}) {
         const proposals = [];
         const errors = [];
@@ -1272,36 +1344,6 @@ const Pure = (() => {
                 errors.push(`${prefix}: no connected ${intent.roadName} path joins the two intersections.`);
                 return;
             }
-            const selectedCandidate = uniqueCandidates[0];
-            const selectedSegmentIds = new Set(selectedCandidate.path.map((edge) => edge.segment.id));
-            const competingCandidate = uniqueCandidates.slice(1).find((candidate) => (
-                candidate.path.every((edge) => !selectedSegmentIds.has(edge.segment.id))
-                && candidate.distance <= selectedCandidate.distance * 1.1 + 20
-                && (!mapAnchor
-                    || candidate.mapCenterDistance <= selectedCandidate.mapCenterDistance + 250)
-            ));
-            if (competingCandidate) {
-                errors.push(`${prefix}: multiple similarly short nearby ${intent.roadName} paths are loaded; center the map more precisely or use manual selection.`);
-                return;
-            }
-
-            const path = selectedCandidate.path;
-            diagnostic.selectedSegmentCount = path.length;
-            diagnostic.selectedPathLengthMeters = Math.round(selectedCandidate.distance);
-            diagnostic.selectedMapCenterDistanceMeters = Number.isFinite(selectedCandidate.mapCenterDistance)
-                ? Math.round(selectedCandidate.mapCenterDistance)
-                : null;
-            diagnostic.selectedSegmentIds = path.map((edge) => edge.segment.id);
-            const blockedIds = path
-                .filter((edge) => edge.segment.closable !== true)
-                .map((edge) => edge.segment.id);
-            if (blockedIds.length > 0) {
-                errors.push(`${prefix}: path contains ${blockedIds.length} segment(s) without verified EDIT_CLOSURES permission.`);
-                return;
-            }
-
-            const intentProposals = [];
-            let unavailableDirectionSegmentId = null;
             const resolveEdgeDirection = (edge, directionValue) => {
                 const forwardAlongPath = edge.segment.fromNodeId === edge.fromNodeId;
                 const forwardExists = Boolean(edge.segment.isAtoB || edge.segment.isTwoWay);
@@ -1320,6 +1362,78 @@ const Pure = (() => {
                     || (direction === "FORWARD" ? forwardExists : reverseExists);
                 return directionExists ? { direction } : { unavailable: true };
             };
+
+            const selectedCandidate = uniqueCandidates[0];
+            const selectedSegmentIds = new Set(selectedCandidate.path.map((edge) => edge.segment.id));
+            // A rival is another loaded path that joins the same two cross
+            // streets, shares no segment with the selected one, and is about as
+            // short and as near the map center. The opposite carriageway of a
+            // divided road is exactly such a rival, so before treating rivals
+            // as an ambiguity we split them into parallel carriageways (which we
+            // want to close together) and genuinely divergent routes.
+            const rivals = uniqueCandidates.slice(1).filter((candidate) => (
+                candidate.path.every((edge) => !selectedSegmentIds.has(edge.segment.id))
+                && candidate.distance <= selectedCandidate.distance * 1.1 + 20
+                && (!mapAnchor
+                    || candidate.mapCenterDistance <= selectedCandidate.mapCenterDistance + 250)
+            ));
+            const parallelRivals = rivals.filter((candidate) => (
+                pathSeparationMeters(selectedCandidate.path, candidate.path)
+                    <= DIVIDED_ROAD_SEPARATION_METERS
+            ));
+            const divergentRival = rivals.find((candidate) => !parallelRivals.includes(candidate));
+            if (divergentRival) {
+                errors.push(`${prefix}: multiple similarly short nearby ${intent.roadName} paths are loaded; center the map more precisely or use manual selection.`);
+                return;
+            }
+
+            // Divided-road handling: parallelRivals are the opposite
+            // carriageway(s) of the same road. A whole-road (BOTH) closure closes
+            // every carriageway; a directional closure applies only to the
+            // single carriageway that carries the requested travel direction.
+            let closurePaths = [selectedCandidate];
+            if (parallelRivals.length > 0) {
+                diagnostic.dividedRoadCarriageways = 1 + parallelRivals.length;
+                if (intent.direction === "BOTH") {
+                    const collectedIds = new Set(selectedSegmentIds);
+                    for (const rival of parallelRivals) {
+                        if (rival.path.every((edge) => !collectedIds.has(edge.segment.id))) {
+                            closurePaths.push(rival);
+                            for (const edge of rival.path) collectedIds.add(edge.segment.id);
+                        }
+                    }
+                } else {
+                    const carriageways = [selectedCandidate, ...parallelRivals];
+                    const directionalMatch = carriageways.find((candidate) => (
+                        candidate.path.every((edge) => (
+                            !resolveEdgeDirection(edge, intent.direction).unavailable
+                        ))
+                    ));
+                    closurePaths = [directionalMatch ?? selectedCandidate];
+                }
+            }
+
+            const path = [...new Map(
+                closurePaths
+                    .flatMap((candidate) => candidate.path)
+                    .map((edge) => [edge.segment.id, edge]),
+            ).values()];
+            diagnostic.selectedSegmentCount = path.length;
+            diagnostic.selectedPathLengthMeters = Math.round(selectedCandidate.distance);
+            diagnostic.selectedMapCenterDistanceMeters = Number.isFinite(selectedCandidate.mapCenterDistance)
+                ? Math.round(selectedCandidate.mapCenterDistance)
+                : null;
+            diagnostic.selectedSegmentIds = path.map((edge) => edge.segment.id);
+            const blockedIds = path
+                .filter((edge) => edge.segment.closable !== true)
+                .map((edge) => edge.segment.id);
+            if (blockedIds.length > 0) {
+                errors.push(`${prefix}: path contains ${blockedIds.length} segment(s) without verified EDIT_CLOSURES permission.`);
+                return;
+            }
+
+            const intentProposals = [];
+            let unavailableDirectionSegmentId = null;
             const scheduleVariants = [
                 ...runs.map((run, runIndex) => ({
                     startLocal: run[0].startLocal,
