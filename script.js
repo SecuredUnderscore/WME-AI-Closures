@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME AI Closures
 // @namespace    secured/wme-ai-closures
-// @version      0.3.2
+// @version      2026.12.25.01
 // @match        https://*.waze.com/*editor*
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -1539,255 +1539,216 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             return proposals;
         }
 
+  // ==UI KIT 1== Copied from WME-Script-Studio/templates/ui-kit.js. Edit it there, not here.
+  // `prefix` starts every class name, so scripts running side by side cannot restyle each other.
+  function createUiKit(prefix) {
+    const c = (name) => `${prefix}-${name}`;
+
+    const CSS = `
+      .${c("ui")} {
+        --text: var(--content_default, #202124); --muted: var(--content_p2, #55595e);
+        --border: var(--hairline, #d5d7db); --surface: var(--background_default, #ffffff);
+        --subtle: var(--background_variant, #f2f4f7); --hover: var(--surface_variant, #e8eaed);
+        --accent: var(--primary_variant, #0075e3); --go: var(--safe_variant, #118742);
+        --danger: var(--alarming_variant, #e42828); --on: var(--on_primary, #ffffff);
+        font-size: 12px; line-height: 1.4; color: var(--text);
+      }
+      .${c("tabpane")} { padding: 6px 4px 40px; }
+      .${c("ui")} h2 { font-family: inherit; letter-spacing: normal; font-size: 15px; font-weight: 700; line-height: 1.4; margin: 0 0 8px; padding: 0 !important; color: var(--text); }
+      .${c("ui")} h2 span { font-size: 13px; font-weight: 400; margin-left: 6px; color: var(--muted); }
+      .${c("ui")} h3 { font-family: inherit; font-size: 11px; font-weight: 700; line-height: 1.4; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; padding: 0 !important; }
+
+      .${c("tabs")} { display: flex; gap: 4px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
+      .${c("tab")} { flex: 1; font: inherit; font-weight: 600; text-align: center; cursor: pointer; padding: 7px 4px; margin: 0 0 -1px;
+        color: var(--muted); background: none; border: 1px solid transparent; border-radius: 6px 6px 0 0; }
+      .${c("tab")}:hover { color: var(--text); }
+      .${c("tab")}[aria-selected="true"] { color: var(--text); background: var(--surface); border-color: var(--border); border-bottom-color: var(--surface); }
+
+      .${c("status")} { padding: 6px 8px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--subtle); overflow-wrap: anywhere; }
+      .${c("status")}.${c("error")} { color: var(--danger); }
+      .${c("section")} { padding: 10px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+      .${c("help")} { font-size: 11px; color: var(--muted); }
+
+      .${c("ui")} .${c("field")} { display: flex; flex-direction: column; margin: 0 0 8px; font: inherit; color: inherit; }
+      .${c("field")} > span:first-child { font-weight: 600; margin-bottom: 3px; }
+      .${c("field")} > input, .${c("field")} > select, .${c("field")} > textarea { width: 100%; height: auto; box-sizing: border-box; margin: 0; padding: 5px 7px;
+        font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: none; }
+      .${c("field")} > input:focus, .${c("field")} > select:focus, .${c("field")} > textarea:focus { outline: none; border-color: var(--accent); }
+      .${c("field")} > .${c("help")} { margin-top: 3px; }
+      .${c("ui")} .${c("check")} { display: flex; align-items: center; gap: 7px; margin: 0; padding: 5px 4px; font: inherit; color: inherit; cursor: pointer; }
+      .${c("check")} > input { width: auto; margin: 0; }
+
+      .${c("buttons")} { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .${c("button")} { margin: 0; padding: 6px 12px; font: inherit; font-weight: 600; cursor: pointer;
+        color: var(--on); background: var(--accent); border: 1px solid transparent; border-radius: 5px; }
+      .${c("button")}.${c("go")} { background: var(--go); }
+      .${c("button")}.${c("danger")} { background: var(--danger); }
+      .${c("button")}.${c("secondary")} { color: var(--text); background: var(--hover); border-color: var(--border); }
+      .${c("button")}:disabled { opacity: .45; cursor: not-allowed; }
+      .${c("button")}:focus-visible, .${c("tab")}:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+      .${c("popup")} { padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, .25); }
+    `;
+
+    // el("div", { class, text, onclick, any attribute }, [nodes or strings])
+    function el(tag, props = {}, children = []) {
+      const node = document.createElement(tag);
+      for (const [key, value] of Object.entries(props)) {
+        if (value == null || value === false) continue;
+        if (key === "text") node.textContent = value;
+        else if (key.startsWith("on") && typeof value === "function") node.addEventListener(key.slice(2), value);
+        else node.setAttribute(key, value === true ? "" : value);
+      }
+      node.append(...[].concat(children).filter((child) => child != null && child !== false));
+      return node;
+    }
+
+    return {
+      c,
+      el,
+
+      // Call once at startup. `extra` is the script's own CSS.
+      addStyles(extra = "") {
+        const id = c("styles");
+        document.getElementById(id)?.remove();
+        document.head.append(el("style", { id, text: CSS + extra }));
+      },
+
+      // Outer wrapper for everything in the sidebar tab.
+      tabPane: (children) => el("div", { class: `${c("ui")} ${c("tabpane")}` }, children),
+
+      header: (name, version) => el("h2", {}, [name, el("span", { text: `v${version}` })]),
+
+      // items: [[id, label], ...]. onSelect gets the id of the tab that was clicked.
+      tabs(items, activeId, onSelect) {
+        const buttons = items.map(([id, label]) =>
+          el("button", {
+            type: "button", role: "tab", class: c("tab"), "aria-selected": String(id === activeId), text: label,
+            onclick: (e) => {
+              for (const b of buttons) b.setAttribute("aria-selected", String(b === e.currentTarget));
+              onSelect(id);
+            },
+          })
+        );
+        return el("div", { class: c("tabs"), role: "tablist" }, buttons);
+      },
+
+      status(text = "", isError = false) {
+        const node = el("div", { class: c("status"), role: "status" });
+        const set = (newText, error = false) => {
+          node.textContent = newText;
+          node.classList.toggle(c("error"), error);
+        };
+        set(text, isError);
+        return { node, set };
+      },
+
+      section: (title, children) => el("div", { class: c("section") }, [title && el("h3", { text: title }), ...[].concat(children)]),
+
+      help: (text) => el("div", { class: c("help"), text }),
+
+      // control: an input, select or textarea.
+      field: (label, control, help) =>
+        el("label", { class: c("field") }, [el("span", { text: label }), control, help && el("span", { class: c("help"), text: help })]),
+
+      check: (label, checked, onChange) =>
+        el("label", { class: c("check") }, [
+          el("input", { type: "checkbox", checked, onchange: (e) => onChange(e.target.checked) }),
+          el("span", { text: label }),
+        ]),
+
+      // kind: "primary", "secondary", "go" or "danger".
+      button: (text, kind, onClick, props = {}) =>
+        el("button", { type: "button", ...props, class: `${c("button")} ${c(kind)}`, text, onclick: onClick }),
+
+      buttons: (children) => el("div", { class: c("buttons") }, children),
+
+      // Look only. The script places it on screen and handles dragging.
+      popup: (children) => el("div", { class: `${c("ui")} ${c("popup")}` }, children),
+    };
+  }
+  // ==/UI KIT==
+
+        const kit = createUiKit("waic");
+        const SCRIPT_VERSION = typeof GM_info !== "undefined" && GM_info?.script ? GM_info.script.version : "";
+
         const styles = `
+            /* The kit supplies text, colours, tabs, buttons and the popup look.
+               Below is only what this script adds. */
+            .waic-ui, .waic-ui * { box-sizing: border-box; }
+            .waic-ui [hidden] { display: none !important; }
+            .waic-ui p { margin: 4px 0; }
+            .waic-ui label { color: inherit; display: block; font: inherit; font-weight: 600; margin: 10px 0 3px; }
+            .waic-ui textarea, .waic-ui input:not([type="checkbox"]), .waic-ui select { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: none; color: var(--text); font: inherit; height: auto; margin: 0; padding: 5px 7px; width: 100%; }
+            .waic-ui textarea:focus, .waic-ui input:focus, .waic-ui select:focus { border-color: var(--accent); outline: none; }
+            .waic-ui textarea { min-height: 72px; resize: vertical; }
+            .waic-ui .hint, .waic-ui .settings-status { color: var(--muted); font-size: 11px; }
+            .waic-ui .rejected { color: var(--danger); }
+            .waic-tab:disabled { cursor: not-allowed; opacity: .45; }
+            .waic-ui .actions, .waic-ui .regenerate-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
-            /* ============================================================
-               WME AI Closures — semantic control system
-               Signature within WME-native: calm surfaces, color carries role.
-               ============================================================ */
+            /* Messages: one plain box, errors in red text */
+            .waic-ui .status, .waic-ui .event-status, .waic-ui .apply-status { display: block; margin: 0; }
+            .waic-ui .status:not(:empty), .waic-ui .event-status:not(:empty), .waic-ui .apply-status:not(:empty), .waic-ui .regenerate-warning, .waic-editor .error, .waic-editor .warning { background: var(--subtle); border: 1px solid var(--border); border-radius: 5px; margin: 8px 0 0; overflow-wrap: anywhere; padding: 6px 8px; white-space: pre-wrap; }
+            .waic-ui .is-error, .waic-ui .status.error, .waic-editor .error { color: var(--danger); }
 
-            /* Design tokens — shared across panel, floating editor, and modal */
-            .wme-ai-closures,
-            .waic-editor,
-            .waic-description-overlay,
-            .waic-description-popup {
-                --waic-xs: 4px; --waic-sm: 6px; --waic-md: 8px; --waic-lg: 10px; --waic-xl: 12px;
-                --ink: #1b1d21; --muted: #5c6470; --faint: #98a0ab;
-                --canvas: #ffffff; --sunken: #f4f6f9; --sunken-2: #eaeef3;
-                --line: #d9dde4; --line-strong: #c6ccd4; --line-input: #b1b8c2;
-                --accent: #1769e0; --accent-strong: #135ac2; --accent-press: #0f4ba6;
-                --accent-ink: #0d4ea6; --accent-tint: #e8f0fe; --accent-tint-soft: #eef4fe; --accent-line: #cfe0fb;
-                --create: #1a8a3d; --create-strong: #147032; --create-ink: #14612a; --create-tint: #e7f4eb; --create-line: #bfe3c9;
-                --danger: #c23a2e; --danger-strong: #9e2a21; --danger-ink: #a12622; --danger-tint: #fdeceb; --danger-line: #f2c0bc;
-                --warn-ink: #8a4b00; --warn-strong: #b26a00; --warn-tint: #fff4e5; --warn-line: #f0c36d;
-                --neutral-bg: #eef1f5; --neutral-bg-hover: #e2e7ee; --neutral-active: #d7dde5; --neutral-line: #cdd3db;
-                --focus-ring: 0 0 0 3px rgba(23,105,224,.30);
-                --shadow-accent: 0 1px 1px rgba(15,45,95,.12), 0 2px 5px rgba(23,105,224,.22);
-                --shadow-accent-hover: 0 1px 1px rgba(15,45,95,.14), 0 5px 12px rgba(23,105,224,.30);
-                --shadow-create: 0 1px 1px rgba(12,55,28,.14), 0 2px 5px rgba(26,138,61,.24);
-                --shadow-danger: 0 1px 1px rgba(70,18,12,.14), 0 2px 5px rgba(194,58,46,.24);
-                --shadow-float: 0 8px 26px rgba(15,25,45,.20), 0 2px 6px rgba(15,25,45,.12);
-                --shadow-modal: 0 16px 44px rgba(10,18,35,.34), 0 4px 12px rgba(10,18,35,.20);
-                --r-sm: 6px; --r-md: 8px; --r-lg: 10px; --r-pill: 999px;
-                --ico-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h13'/%3E%3Cpath d='M12.5 6l6 6-6 6'/%3E%3C/svg%3E");
-                --ico-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5'/%3E%3Cpath d='M12 7.6h.01'/%3E%3C/svg%3E");
-                --ico-success: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M8 12.4l2.6 2.6L16 9'/%3E%3C/svg%3E");
-                --ico-warning: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.7l8.5 14.6H3.5z'/%3E%3Cpath d='M12 10v3.6'/%3E%3Cpath d='M12 16.6h.01'/%3E%3C/svg%3E");
-                --ico-error: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.2 9.2l5.6 5.6'/%3E%3Cpath d='M14.8 9.2l-5.6 5.6'/%3E%3C/svg%3E");
-                --ico-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235c6470' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E");
-            }
+            /* WME gives every button a fixed height, which cuts off two-line content */
+            .wme-ai-closures .stage-header, .waic-editor .corridor-head, .waic-editor .group-item { height: auto; min-height: 0; }
 
-            /* ---- Panel shell & typography ---- */
-            .wme-ai-closures { box-sizing: border-box; color: var(--ink); font: 13px/1.45 sans-serif; padding: 12px; }
-            .wme-ai-closures * { box-sizing: border-box; }
-            .wme-ai-closures h2 { font-size: 16px; font-weight: 700; letter-spacing: -.2px; margin: 0 0 var(--waic-md); padding-bottom: var(--waic-md); position: relative; }
-            .wme-ai-closures h2::after { background: linear-gradient(90deg, var(--accent), rgba(23,105,224,0)); border-radius: var(--r-pill); bottom: 0; content: ""; height: 2px; left: 0; position: absolute; width: 34px; }
-            .wme-ai-closures label { color: var(--ink); display: block; font-weight: 600; margin: var(--waic-lg) 0 var(--waic-xs); }
-
-            /* ---- Inputs, selects, textareas ---- */
-            .wme-ai-closures textarea, .wme-ai-closures input, .wme-ai-closures select { background: var(--canvas); border: 1px solid var(--line-input); border-radius: var(--r-sm); color: var(--ink); font: inherit; padding: 8px; transition: border-color .12s ease, box-shadow .12s ease; width: 100%; }
-            .wme-ai-closures textarea:hover, .wme-ai-closures input:hover, .wme-ai-closures select:hover { border-color: var(--faint); }
-            .wme-ai-closures textarea:focus, .wme-ai-closures input:focus, .wme-ai-closures select:focus, .wme-ai-closures textarea:focus-visible, .wme-ai-closures input:focus-visible, .wme-ai-closures select:focus-visible { border-color: var(--accent); box-shadow: var(--focus-ring); outline: none; }
-            .wme-ai-closures textarea { min-height: 92px; resize: vertical; }
-            .wme-ai-closures select { appearance: none; -webkit-appearance: none; background-image: var(--ico-caret); background-position: right 9px center; background-repeat: no-repeat; background-size: 16px; cursor: pointer; padding-right: 30px; }
-            .wme-ai-closures input[type="checkbox"] { accent-color: var(--accent); }
-
-            /* ---- Buttons: shared base = primary / forward (blue) ---- */
-            .wme-ai-closures button, .waic-editor button, .waic-description-popup button { appearance: none; -webkit-appearance: none; background: linear-gradient(180deg, var(--accent), var(--accent-strong)); border: 1px solid transparent; border-radius: var(--r-sm); box-shadow: var(--shadow-accent); color: #fff; cursor: pointer; font: inherit; font-weight: 600; letter-spacing: .1px; padding: 8px 13px; text-align: center; transition: background-color .13s ease, box-shadow .13s ease, filter .13s ease, transform .05s ease, border-color .13s ease, color .13s ease; }
-            .wme-ai-closures button:hover, .waic-editor button:hover, .waic-description-popup button:hover { box-shadow: var(--shadow-accent-hover); filter: saturate(1.05) brightness(1.04); }
-            .wme-ai-closures button:active, .waic-editor button:active, .waic-description-popup button:active { box-shadow: var(--shadow-accent); filter: brightness(.97); transform: translateY(1px); }
-            .wme-ai-closures button:focus-visible, .waic-editor button:focus-visible, .waic-description-popup button:focus-visible { box-shadow: var(--focus-ring), var(--shadow-accent); outline: none; }
-            .wme-ai-closures button:disabled, .waic-editor button:disabled, .waic-description-popup button:disabled { background: var(--sunken-2); border-color: var(--line); box-shadow: none; color: var(--faint); cursor: not-allowed; filter: none; transform: none; }
-            .wme-ai-closures button { margin-top: var(--waic-lg); }
-
-            /* Neutral / secondary — recedes, stays filled */
-            .wme-ai-closures .secondary, .waic-editor .secondary, .waic-description-popup .secondary { background: var(--neutral-bg); border-color: var(--neutral-line); box-shadow: none; color: var(--ink); }
-            .wme-ai-closures .secondary:hover, .waic-editor .secondary:hover, .waic-description-popup .secondary:hover { background: var(--neutral-bg-hover); box-shadow: none; filter: none; }
-            .wme-ai-closures .secondary:active, .waic-editor .secondary:active, .waic-description-popup .secondary:active { background: var(--neutral-active); }
-            .wme-ai-closures .secondary:focus-visible, .waic-editor .secondary:focus-visible, .waic-description-popup .secondary:focus-visible { box-shadow: var(--focus-ring); }
-
-            /* Accent-soft — a way forward that isn't the hero (review / rewrite) */
-            .wme-ai-closures .accent-soft, .waic-editor .accent-soft, .waic-description-popup .accent-soft { background: var(--accent-tint); border-color: var(--accent-line); box-shadow: none; color: var(--accent-ink); }
-            .wme-ai-closures .accent-soft:hover, .waic-editor .accent-soft:hover, .waic-description-popup .accent-soft:hover { background: var(--accent-line); box-shadow: none; filter: none; }
-            .wme-ai-closures .accent-soft:disabled, .waic-editor .accent-soft:disabled, .waic-description-popup .accent-soft:disabled { background: var(--sunken-2); border-color: var(--line); color: var(--faint); }
-
-            /* Create — the one green action (MTE) */
-            .wme-ai-closures .create, .wme-ai-closures .use-generated-mte, .waic-editor .create { background: linear-gradient(180deg, var(--create), var(--create-strong)); box-shadow: var(--shadow-create); color: #fff; }
-            .wme-ai-closures .use-generated-mte { display: block; }
-            .wme-ai-closures .use-generated-mte[hidden] { display: none; }
-
-            /* Destructive — red */
-            .wme-ai-closures .danger, .waic-editor .danger, .waic-description-popup .danger { background: linear-gradient(180deg, var(--danger), var(--danger-strong)); box-shadow: var(--shadow-danger); color: #fff; }
-
-            /* Forward — the required "continue" action, with a drawn arrow */
-            .wme-ai-closures .forward, .waic-editor .forward { font-weight: 700; }
-            .wme-ai-closures .forward::after, .waic-editor .forward::after { -webkit-mask: var(--ico-arrow) center/contain no-repeat; background-color: currentColor; content: ""; display: inline-block; height: 13px; margin-left: 7px; mask: var(--ico-arrow) center/contain no-repeat; vertical-align: -1px; width: 15px; }
-
-            /* ---- Tabs ---- */
-            .wme-ai-closures .tab-bar { border-bottom: 1px solid var(--line); display: flex; gap: var(--waic-xs); margin-bottom: var(--waic-xl); }
-            .wme-ai-closures .tab-button { background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; box-shadow: none; color: var(--muted); flex: 1; font-weight: 600; margin: 0; padding: 7px 4px; }
-            .wme-ai-closures .tab-button:hover { background: transparent; box-shadow: none; color: var(--ink); filter: none; }
-            .wme-ai-closures .tab-button.active { border-bottom-color: var(--accent); color: var(--accent); }
-            .wme-ai-closures .tab-button:disabled { background: transparent; border-bottom-color: transparent; box-shadow: none; color: var(--faint); cursor: not-allowed; }
-            .wme-ai-closures .tab-button:focus-visible { border-radius: var(--r-sm) var(--r-sm) 0 0; box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
-            .wme-ai-closures .tab-panel[hidden] { display: none; }
-
-            /* ---- Stages ---- */
-            .wme-ai-closures .stage { background: var(--canvas); border: 1px solid var(--line); border-radius: var(--r-md); margin-bottom: var(--waic-lg); overflow: hidden; }
-            .wme-ai-closures .stage-header { align-items: center; background: var(--sunken); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; color: var(--ink); cursor: pointer; display: flex; font-weight: 600; gap: var(--waic-md); margin: 0; padding: 10px 11px; text-align: left; width: 100%; }
-            .wme-ai-closures .stage-header:hover { background: var(--sunken-2); box-shadow: none; filter: none; }
-            .wme-ai-closures .stage-header:focus-visible { box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
-            .wme-ai-closures .stage.collapsed .stage-header { border-bottom-color: transparent; }
-            .wme-ai-closures .stage-caret { color: var(--muted); flex: 0 0 auto; width: 10px; }
-            .wme-ai-closures .stage-title { flex: 1 1 auto; font-weight: 600; }
-            .wme-ai-closures .stage-body { padding: var(--waic-lg); }
+            /* Sidebar stages */
+            .wme-ai-closures .stage { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; overflow: hidden; }
+            .wme-ai-closures .stage-header { align-items: center; background: none; border: 0; color: var(--text); cursor: pointer; display: flex; font: inherit; font-weight: 600; gap: 7px; margin: 0; padding: 8px 10px; text-align: left; width: 100%; }
+            .wme-ai-closures .stage-header:hover { background: var(--subtle); }
+            .wme-ai-closures .stage-header:focus-visible, .waic-editor .corridor-head:focus-visible, .waic-editor .group-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+            .wme-ai-closures .stage-caret, .waic-editor .corridor-caret { color: var(--muted); flex: 0 0 auto; width: 10px; }
+            .wme-ai-closures .stage-title { flex: 1 1 auto; }
+            .wme-ai-closures .stage-body { padding: 2px 10px 10px; }
             .wme-ai-closures .stage-body > :first-child { margin-top: 0; }
+            .wme-ai-closures .stage-body > .waic-button, .wme-ai-closures .settings-save { display: block; margin-top: 8px; }
             .wme-ai-closures .stage.collapsed .stage-body { display: none; }
             .wme-ai-closures .stage-progress { flex: 0 0 94px; }
+            .wme-ai-closures .progress-label { color: var(--muted); display: block; font-size: 11px; font-weight: 400; margin-bottom: 3px; text-align: right; }
+            .wme-ai-closures .progress-track { background: var(--hover); border-radius: 2px; display: block; height: 4px; overflow: hidden; }
+            .wme-ai-closures .progress-fill { background: var(--accent); display: block; height: 100%; transform: scaleX(0); transform-origin: left center; transition: transform .2s ease; width: 100%; }
 
-            /* ---- Progress ---- */
-            .wme-ai-closures .progress-label { color: var(--muted); display: block; font-size: 11px; margin-bottom: 3px; text-align: right; }
-            .wme-ai-closures .progress-track { background: var(--sunken-2); border-radius: var(--r-pill); display: block; height: 5px; overflow: hidden; }
-            .wme-ai-closures .progress-fill { background: linear-gradient(90deg, var(--accent), var(--accent-strong)); display: block; height: 100%; transform: scaleX(0); transform-origin: left center; transition: transform .2s ease; width: 100%; }
-
-            /* ---- Settings status (compact) ---- */
-            .wme-ai-closures .settings-status { color: var(--create-ink); display: block; font-size: 12px; margin-top: var(--waic-sm); min-height: 16px; }
-
-            /* ---- Description-mode & custom-text rows ---- */
-            .wme-ai-closures .desc-mode-row { align-items: center; display: flex; gap: var(--waic-sm); }
-            .wme-ai-closures .desc-mode-row select { flex: 1 1 auto; }
-            .wme-ai-closures .desc-mode-row button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
-            .wme-ai-closures .custom-text-inline { align-items: center; display: flex; gap: var(--waic-sm); margin-top: var(--waic-sm); }
-            .wme-ai-closures .custom-text-inline[hidden] { display: none; }
-            .wme-ai-closures .custom-text-inline input { flex: 1 1 auto; }
-            .wme-ai-closures .custom-text-inline button { flex: 0 0 auto; margin: 0; }
-            .wme-ai-closures .custom-text-list { display: flex; flex-direction: column; gap: 5px; margin-top: var(--waic-sm); }
-            .wme-ai-closures .custom-text-row { align-items: center; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-sm); display: flex; gap: var(--waic-sm); padding: 5px 7px; }
+            /* Sidebar rows */
+            .wme-ai-closures .desc-mode-row, .wme-ai-closures .custom-text-inline { align-items: center; display: flex; gap: 6px; }
+            .wme-ai-closures .custom-text-inline { margin-top: 6px; }
+            .wme-ai-closures .desc-mode-row select, .wme-ai-closures .custom-text-inline input { flex: 1 1 auto; min-width: 0; width: auto; }
+            .wme-ai-closures .desc-mode-row button, .wme-ai-closures .custom-text-inline button { flex: 0 0 auto; white-space: nowrap; }
+            .wme-ai-closures .custom-text-list { display: flex; flex-direction: column; gap: 4px; margin-top: 3px; }
+            .wme-ai-closures .custom-text-row { align-items: center; border: 1px solid var(--border); border-radius: 4px; display: flex; gap: 6px; padding: 4px 6px; }
             .wme-ai-closures .custom-text-row span { flex: 1 1 auto; overflow-wrap: anywhere; }
-            .wme-ai-closures .custom-text-row button { flex: 0 0 auto; margin: 0; padding: 4px 9px; }
+            .wme-ai-closures .custom-text-row button { padding: 3px 8px; }
+            .wme-ai-closures .apply-toggle-row { align-items: center; cursor: pointer; display: flex; font-weight: 400; gap: 7px; }
+            .wme-ai-closures .apply-toggle-row input { flex: 0 0 auto; margin: 0; width: auto; }
+            .wme-ai-closures .interpretation { margin-top: 8px; }
+            .wme-ai-closures .interpretation summary { color: var(--muted); cursor: pointer; font-weight: 600; }
+            .wme-ai-closures .interpretation pre { background: var(--subtle); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; margin: 4px 0 0; max-height: 220px; overflow: auto; padding: 6px 8px; white-space: pre-wrap; }
+            .wme-ai-closures .map-review { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 6px; }
 
-            /* ---- Regenerate warning ---- */
-            .wme-ai-closures .regenerate-warning { background: var(--warn-tint); border: 1px solid var(--warn-line); border-radius: var(--r-md); color: var(--warn-ink); margin-top: var(--waic-lg); padding: 10px 12px; }
-            .wme-ai-closures .regenerate-warning p { margin: 0 0 var(--waic-md); }
-            .wme-ai-closures .regenerate-actions { display: flex; gap: var(--waic-sm); }
-            .wme-ai-closures .regenerate-actions button { margin-top: 0; }
-
-            /* ---- Apply summary / toggle ---- */
-            .wme-ai-closures .apply-summary { margin: var(--waic-lg) 0 0; }
-            .wme-ai-closures .apply-toggle-row { align-items: center; display: flex; gap: 7px; }
-            .wme-ai-closures .apply-toggle-row input { flex: 0 0 auto; margin: 0; padding: 0; width: auto; }
-
-            /* ---- Captions ---- */
-            .wme-ai-closures .hint { color: var(--muted); font-size: 12px; margin: 5px 0; }
-            .wme-ai-closures .warning { color: var(--warn-ink); font-size: 12px; margin: 5px 0; }
-
-            /* ============================================================
-               Feedback callouts — a status message reads as its meaning,
-               never as body text lost in the sidebar.
-               ============================================================ */
-            .wme-ai-closures .status, .wme-ai-closures .apply-status { display: block; margin: var(--waic-lg) 0 0; }
-            .wme-ai-closures .status:not(:empty), .wme-ai-closures .event-status:not(:empty), .wme-ai-closures .apply-status:not(:empty), .waic-editor .error, .waic-editor .warning, .waic-editor .empty, .waic-description-popup .status:not(:empty) { background: var(--accent-tint-soft); border: 1px solid var(--accent-line); border-radius: var(--r-md); color: var(--ink); display: block; font-size: 12.5px; line-height: 1.42; margin: var(--waic-md) 0 0; padding: 9px 11px 9px 34px; position: relative; white-space: pre-wrap; }
-            .wme-ai-closures .status:not(:empty)::before, .wme-ai-closures .event-status:not(:empty)::before, .wme-ai-closures .apply-status:not(:empty)::before, .waic-editor .error::before, .waic-editor .warning::before, .waic-editor .empty::before, .waic-description-popup .status:not(:empty)::before { -webkit-mask: var(--ico-info) center/16px no-repeat; background-color: var(--accent); content: ""; height: 16px; left: 10px; mask: var(--ico-info) center/16px no-repeat; position: absolute; top: 9px; width: 16px; }
-
-            /* Working — a live, in-progress step */
-            .wme-ai-closures .status.is-working, .wme-ai-closures .event-status.is-working, .wme-ai-closures .apply-status.is-working { background: var(--sunken); border-color: var(--line); color: var(--muted); }
-            .wme-ai-closures .status.is-working::before, .wme-ai-closures .event-status.is-working::before, .wme-ai-closures .apply-status.is-working::before { animation: waic-pulse 1.4s ease-in-out infinite; background-color: var(--muted); }
-            @keyframes waic-pulse { 0%, 100% { opacity: .38; } 50% { opacity: 1; } }
-
-            /* Success */
-            .wme-ai-closures .status.is-success, .wme-ai-closures .event-status.is-success, .wme-ai-closures .apply-status.is-success { background: var(--create-tint); border-color: var(--create-line); color: var(--create-ink); }
-            .wme-ai-closures .status.is-success::before, .wme-ai-closures .event-status.is-success::before, .wme-ai-closures .apply-status.is-success::before { -webkit-mask-image: var(--ico-success); background-color: var(--create); mask-image: var(--ico-success); }
-
-            /* Warning */
-            .wme-ai-closures .status.is-warning, .wme-ai-closures .event-status.is-warning, .wme-ai-closures .apply-status.is-warning, .waic-editor .warning, .waic-description-popup .status.is-warning { background: var(--warn-tint); border-color: var(--warn-line); color: var(--warn-ink); }
-            .wme-ai-closures .status.is-warning::before, .wme-ai-closures .event-status.is-warning::before, .wme-ai-closures .apply-status.is-warning::before, .waic-editor .warning::before, .waic-description-popup .status.is-warning::before { -webkit-mask-image: var(--ico-warning); background-color: var(--warn-strong); mask-image: var(--ico-warning); }
-
-            /* Error */
-            .wme-ai-closures .status.is-error, .wme-ai-closures .event-status.is-error, .wme-ai-closures .apply-status.is-error, .waic-editor .error, .waic-description-popup .status.error, .waic-description-popup .status.is-error { background: var(--danger-tint); border-color: var(--danger-line); color: var(--danger-ink); }
-            .wme-ai-closures .status.is-error::before, .wme-ai-closures .event-status.is-error::before, .wme-ai-closures .apply-status.is-error::before, .waic-editor .error::before, .waic-description-popup .status.error::before, .waic-description-popup .status.is-error::before { -webkit-mask-image: var(--ico-error); background-color: var(--danger); mask-image: var(--ico-error); }
-
-            /* ---- Interpretation disclosure ---- */
-            .wme-ai-closures .interpretation { margin-top: var(--waic-md); }
-            .wme-ai-closures .interpretation details { border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; }
-            .wme-ai-closures .interpretation summary { color: var(--muted); cursor: pointer; font-size: 12px; font-weight: 600; list-style: none; padding: 8px 10px; }
-            .wme-ai-closures .interpretation summary::-webkit-details-marker { display: none; }
-            .wme-ai-closures .interpretation summary:hover { color: var(--accent); }
-            .wme-ai-closures .interpretation pre { background: var(--sunken); border-top: 1px solid var(--line); margin: 0; max-height: 220px; overflow: auto; padding: 9px; white-space: pre-wrap; }
-
-            /* ---- Results / proposals ---- */
-            .wme-ai-closures .results { border-top: 1px solid var(--line); margin-top: var(--waic-lg); padding-top: var(--waic-md); }
-            .wme-ai-closures .results ol, .wme-ai-closures .results ul { padding-left: 22px; }
-            .wme-ai-closures .rejected { color: var(--danger-ink); }
-            .wme-ai-closures .proposal-button { background: transparent; border: 0; box-shadow: none; color: var(--ink); margin: 0; padding: 4px; text-align: left; width: 100%; }
-            .wme-ai-closures .proposal-button:hover, .wme-ai-closures .proposal-button.selected { background: var(--accent-tint); box-shadow: none; filter: none; }
-
-            /* ---- Corridor & group items (shared with editor) ---- */
-            .wme-ai-closures .corridor-card, .waic-editor .corridor-card { margin-top: var(--waic-md); }
-            .wme-ai-closures .corridor-head, .waic-editor .corridor-head { margin: 0 0 var(--waic-xs); }
-            .wme-ai-closures .corridor-card .group-list, .waic-editor .corridor-card .group-list { margin-left: var(--waic-md); }
-            .wme-ai-closures .group-list, .waic-editor .group-list { display: flex; flex-direction: column; gap: var(--waic-sm); list-style: none; margin: var(--waic-sm) 0 0; padding: 0; }
-            .wme-ai-closures .group-item, .waic-editor .group-item { background: var(--canvas); border: 1px solid var(--line); border-left: 3px solid transparent; border-radius: var(--r-sm); color: var(--ink); cursor: pointer; display: block; font: inherit; padding: 7px 9px; text-align: left; transition: border-color .12s ease, background-color .12s ease; width: 100%; }
-            .wme-ai-closures .group-item:hover, .waic-editor .group-item:hover { border-color: var(--faint); }
-            .wme-ai-closures .group-item.selected, .waic-editor .group-item.selected { background: var(--accent-tint-soft); border-color: var(--accent-line); border-left-color: var(--accent); }
-            .wme-ai-closures .group-item p, .waic-editor .group-item p { margin: 2px 0; }
-            .wme-ai-closures .group-item .hint, .waic-editor .group-item .hint { color: var(--muted); font-size: 12px; }
-            .waic-editor .group-row { align-items: stretch; display: flex; gap: 5px; }
-            .waic-editor .group-row .group-item { flex: 1 1 auto; }
-            .waic-editor .desc-chip { align-self: center; background: var(--neutral-bg); border: 1px solid var(--neutral-line); color: var(--muted); flex: 0 0 auto; font-size: 11px; margin: 0; padding: 5px 8px; position: relative; }
-            .waic-editor .desc-chip:hover { background: var(--neutral-bg-hover); box-shadow: none; filter: none; }
-            .waic-editor .desc-chip:hover::after { background: var(--ink); border-radius: var(--r-sm); bottom: calc(100% + 5px); color: #fff; content: attr(data-description); font-size: 11px; font-weight: 400; max-width: 300px; padding: 6px 8px; position: absolute; right: 0; text-align: left; white-space: normal; width: max-content; z-index: 3; }
-
-            /* ---- Map-review block ---- */
-            .wme-ai-closures .map-review { border: 1px solid var(--line); border-radius: var(--r-md); margin-top: var(--waic-lg); padding: var(--waic-md); }
-            .wme-ai-closures .map-review h3 { font-size: 14px; margin: 0 0 5px; }
-            .wme-ai-closures .map-review p { margin: 4px 0; }
-
-            /* ============================================================
-               Floating proposal editor (lifts above the map)
-               ============================================================ */
-            .waic-editor { background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); box-sizing: border-box; color: var(--ink); font: 13px/1.45 sans-serif; left: 50%; max-width: 620px; min-width: 420px; padding: 13px 15px; position: absolute; top: 12px; transform: translateX(-50%); z-index: 1000; }
-            .waic-editor * { box-sizing: border-box; }
+            /* Proposal editor, floating over the map */
+            .waic-editor { left: 50%; max-width: 620px; min-width: 420px; position: absolute; top: 12px; transform: translateX(-50%); z-index: 1000; }
             .waic-editor.fallback { position: fixed; top: 70px; z-index: 10000; }
-            .waic-editor .banner { font-size: 16px; font-weight: 700; letter-spacing: -.2px; margin: 0 0 var(--waic-sm); }
-            .waic-editor .selection-status { color: var(--muted); font-weight: 600; margin: var(--waic-sm) 0; }
-            .waic-editor .instructions { margin: var(--waic-sm) 0; }
-            .waic-editor .actions { display: flex; flex-wrap: wrap; gap: var(--waic-sm); margin: var(--waic-md) 0; }
-            .waic-editor .actions button { margin: 0; }
-            .waic-editor .tab-bar { border-bottom: 1px solid var(--line); display: flex; gap: var(--waic-xs); margin-top: var(--waic-lg); }
-            .waic-editor .tab-button { background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; box-shadow: none; color: var(--muted); flex: 1; font-weight: 600; padding: 7px 4px; }
-            .waic-editor .tab-button:hover { box-shadow: none; color: var(--ink); filter: none; }
-            .waic-editor .tab-button.active { border-bottom-color: var(--accent); color: var(--accent); }
-            .waic-editor .tab-button:focus-visible { border-radius: var(--r-sm) var(--r-sm) 0 0; box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
-            .waic-editor .proposal-tab-panel { margin-top: var(--waic-md); }
-            .waic-editor .corridor-head { align-items: center; background: transparent; border: 0; box-shadow: none; color: var(--ink); cursor: pointer; display: flex; font-weight: 600; gap: var(--waic-sm); margin: 0; padding: 4px 0; text-align: left; width: 100%; }
-            .waic-editor .corridor-head:hover { box-shadow: none; color: var(--accent); filter: none; }
-            .waic-editor .corridor-head:focus-visible { border-radius: var(--r-sm); box-shadow: none; outline: 2px solid var(--accent); outline-offset: 1px; }
-            .waic-editor .corridor-caret { color: var(--muted); flex: 0 0 auto; width: 10px; }
+            .waic-editor .banner { font-weight: 700; margin: 0 0 6px; }
+            .waic-editor .selection-status, .waic-editor .empty { color: var(--muted); }
+            .waic-editor .waic-tabs { margin: 10px 0 0; }
+            .waic-editor .proposal-tab-panel { margin-top: 8px; }
+            .waic-editor .corridor-card { margin-top: 6px; }
+            .waic-editor .corridor-head { align-items: center; background: none; border: 0; color: var(--text); cursor: pointer; display: flex; font: inherit; gap: 6px; margin: 0; padding: 4px 0; text-align: left; width: 100%; }
             .waic-editor .corridor-card.collapsed .group-list { display: none; }
-            .waic-editor .rejected { color: var(--danger-ink); }
-            .waic-editor .legend { border-top: 1px solid var(--line); color: var(--muted); display: flex; flex-wrap: wrap; font-size: 11px; gap: 5px 12px; margin-top: var(--waic-md); padding-top: 7px; }
-            .waic-editor .swatch { color: #d93025; font-size: 14px; font-weight: 700; }
-            .waic-editor .detail { background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-sm); margin-top: var(--waic-md); padding: 8px; }
-            .waic-editor .detail p { margin: 2px 0; }
-            .waic-editor .detail .hint { color: var(--muted); font-size: 12px; }
-            .waic-editor textarea { background: var(--canvas); border: 1px solid var(--line-input); border-radius: var(--r-sm); font: inherit; min-height: 72px; padding: 8px; resize: vertical; transition: border-color .12s ease, box-shadow .12s ease; width: 100%; }
-            .waic-editor textarea:focus, .waic-editor textarea:focus-visible { border-color: var(--accent); box-shadow: var(--focus-ring); outline: none; }
-            .waic-editor .empty { color: var(--muted); }
+            .waic-editor .group-list { display: flex; flex-direction: column; gap: 6px; list-style: none; margin: 4px 0 0 8px; padding: 0; }
+            .waic-editor .group-row { align-items: center; display: flex; gap: 6px; }
+            .waic-editor .group-item { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; color: var(--text); cursor: pointer; flex: 1 1 auto; font: inherit; padding: 5px 7px; text-align: left; }
+            .waic-editor .group-item:hover { background: var(--subtle); }
+            .waic-editor .group-item.selected { background: var(--hover); border-color: var(--accent); }
+            .waic-editor .group-item p { margin: 0; }
+            .waic-editor .desc-chip { flex: 0 0 auto; padding: 3px 8px; }
+            .waic-editor .legend { border-top: 1px solid var(--border); color: var(--muted); display: flex; flex-wrap: wrap; font-size: 11px; gap: 4px 12px; margin-top: 8px; padding-top: 6px; }
 
-            /* ============================================================
-               Description modal
-               ============================================================ */
-            .waic-description-overlay { align-items: flex-start; background: rgba(0,0,0,.42); display: flex; inset: 0; justify-content: center; padding-top: 80px; position: fixed; z-index: 10001; }
-            .waic-description-popup { background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-modal); box-sizing: border-box; color: var(--ink); font: 13px/1.45 sans-serif; max-width: 520px; padding: 15px; width: calc(100% - 30px); }
-            .waic-description-popup * { box-sizing: border-box; }
-            .waic-description-popup h3 { font-size: 14px; font-weight: 700; letter-spacing: -.2px; margin: 0 0 var(--waic-sm); }
-            .waic-description-popup p { margin: 4px 0; }
-            .waic-description-popup textarea { background: var(--canvas); border: 1px solid var(--line-input); border-radius: var(--r-sm); font: inherit; min-height: 68px; padding: 8px; resize: vertical; transition: border-color .12s ease, box-shadow .12s ease; width: 100%; }
-            .waic-description-popup textarea:focus, .waic-description-popup textarea:focus-visible { border-color: var(--accent); box-shadow: var(--focus-ring); outline: none; }
-            .waic-description-popup label { display: block; font-weight: 600; margin: var(--waic-lg) 0 var(--waic-xs); }
-            .waic-description-popup .actions { display: flex; flex-wrap: wrap; gap: var(--waic-sm); margin-top: var(--waic-md); }
-            .waic-description-popup .actions button { margin: 0; }
-            .waic-description-popup .status { color: var(--muted); min-height: 18px; }
+            /* Description dialog */
+            .waic-description-overlay { align-items: flex-start; background: rgba(0, 0, 0, .42); display: flex; inset: 0; justify-content: center; padding-top: 80px; position: fixed; z-index: 10001; }
+            .waic-description-popup { max-width: 520px; width: calc(100% - 30px); }
         `;
 
         function element(tagName, attributes = {}, textValue = null) {
@@ -2174,19 +2135,19 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
         }
 
         function buildUi() {
-            const root = element("section", { className: "wme-ai-closures" });
-            root.append(element("h2", {}, "WME AI Closures"));
+            const root = element("section", { className: "waic-ui waic-tabpane wme-ai-closures" });
+            root.append(kit.header("WME AI Closures", SCRIPT_VERSION));
 
-            const tabBar = element("div", { className: "tab-bar", role: "tablist" });
+            const tabBar = element("div", { className: "waic-tabs", role: "tablist" });
             const homeTab = element("button", {
                 type: "button",
-                className: "tab-button",
+                className: "waic-tab",
                 role: "tab",
                 "aria-controls": "wme-ai-home-panel",
             }, "Home");
             const settingsTab = element("button", {
                 type: "button",
-                className: "tab-button",
+                className: "waic-tab",
                 role: "tab",
                 "aria-controls": "wme-ai-settings-panel",
             }, "Settings");
@@ -2206,8 +2167,6 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const activateTab = (tabName) => {
                 if (tabName === "home" && homeTab.disabled) return;
                 const homeActive = tabName === "home";
-                homeTab.classList.toggle("active", homeActive);
-                settingsTab.classList.toggle("active", !homeActive);
                 homeTab.setAttribute("aria-selected", String(homeActive));
                 settingsTab.setAttribute("aria-selected", String(!homeActive));
                 homePanel.hidden = !homeActive;
@@ -2274,7 +2233,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             });
             const useGeneratedMte = element("button", {
                 type: "button",
-                className: "use-generated-mte",
+                className: "waic-button waic-go",
             });
             useGeneratedMte.hidden = true;
             let generatedMteMatch = null;
@@ -2362,7 +2321,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const descModeSelect = element("select", { id: "wme-ai-description-mode" });
             const addCustomInlineButton = element(
                 "button",
-                { type: "button", className: "secondary" },
+                { type: "button", className: "waic-button waic-secondary" },
                 "+ Add custom text",
             );
             const descModeRow = element("div", { className: "desc-mode-row" });
@@ -2373,7 +2332,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 placeholder: "Fixed description for every closure",
                 "aria-label": "New custom closure description",
             });
-            const inlineCustomSave = element("button", { type: "button" }, "Save");
+            const inlineCustomSave = element("button", { type: "button", className: "waic-button waic-primary" }, "Save");
             const inlineCustomEditor = element("div", { className: "custom-text-inline" });
             inlineCustomEditor.hidden = true;
             inlineCustomEditor.append(inlineCustomInput, inlineCustomSave);
@@ -2393,7 +2352,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 placeholder: "Add a fixed closure description",
                 "aria-label": "Custom closure description",
             });
-            const settingsCustomAdd = element("button", { type: "button" }, "Add");
+            const settingsCustomAdd = element("button", { type: "button", className: "waic-button waic-go" }, "Add");
             const settingsCustomEditor = element("div", { className: "custom-text-inline" });
             settingsCustomEditor.append(settingsCustomInput, settingsCustomAdd);
 
@@ -2459,7 +2418,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     const row = element("div", { className: "custom-text-row" });
                     const remove = element("button", {
                         type: "button",
-                        className: "secondary",
+                        className: "waic-button waic-secondary",
                         title: `Remove ${item.text}`,
                         "aria-label": `Remove ${item.text}`,
                     }, "✕");
@@ -2514,7 +2473,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 { className: "hint" },
                 "Enter an API key to unlock the workflow.",
             );
-            const saveSettings = element("button", { type: "button" }, "Save");
+            const saveSettings = element("button", { type: "button", className: "waic-button waic-primary settings-save" }, "Save");
             const settingsStatus = element("span", {
                 className: "settings-status",
                 role: "status",
@@ -2537,12 +2496,12 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 setHomeLocked(!savedKey);
             });
 
-            const generate = element("button", { type: "button" }, "Generate closures");
+            const generate = element("button", { type: "button", className: "waic-button waic-primary" }, "Generate closures");
             const status = element("div", { className: "status", role: "status", "aria-live": "polite" });
             const interpretation = element("div", { className: "interpretation" });
             const closureMapToggle = element(
                 "button",
-                { type: "button", className: "accent-soft" },
+                { type: "button", className: "waic-button waic-secondary" },
                 "Open proposal editor",
             );
             closureMapToggle.disabled = true;
@@ -2556,10 +2515,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             regenerateWarning.hidden = true;
             const regenerateMessage = element("p");
             const regenerateActions = element("div", { className: "regenerate-actions" });
-            const confirmRegenerate = element("button", { type: "button" }, "Confirm regenerate");
+            const confirmRegenerate = element("button", { type: "button", className: "waic-button waic-primary" }, "Confirm regenerate");
             const cancelRegenerate = element("button", {
                 type: "button",
-                className: "secondary",
+                className: "waic-button waic-secondary",
             }, "Cancel");
             regenerateActions.append(confirmRegenerate, cancelRegenerate);
             regenerateWarning.append(regenerateMessage, regenerateActions);
@@ -2573,7 +2532,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
 
             const generateMte = element(
                 "button",
-                { type: "button", className: "create" },
+                { type: "button", className: "waic-button waic-go" },
                 "Generate MTE",
             );
             const applySummary = element(
@@ -2600,7 +2559,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             );
             const apply = element(
                 "button",
-                { type: "button", disabled: "disabled" },
+                { type: "button", className: "waic-button waic-primary", disabled: "disabled" },
                 "Apply closures",
             );
             const applyStatus = element("p", {
@@ -3705,7 +3664,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                     const description = proposals[binding.firstIndex]?.description || "";
                     const descriptionChip = element("button", {
                         type: "button",
-                        className: "desc-chip",
+                        className: "waic-button waic-secondary desc-chip",
                         title: description,
                         "data-description": description,
                         "aria-label": `Edit description: ${description}`,
@@ -3753,7 +3712,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             closeDescriptionPopup();
             const overlay = element("div", { className: "waic-description-overlay" });
             const popup = element("section", {
-                className: "waic-description-popup",
+                className: "waic-ui waic-popup waic-description-popup",
                 role: "dialog",
                 "aria-modal": "true",
                 "aria-label": "Edit closure description",
@@ -3772,9 +3731,9 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 "aria-live": "polite",
             });
             const actions = element("div", { className: "actions" });
-            const save = element("button", { type: "button" }, "Save description");
-            const submit = element("button", { type: "button", className: "accent-soft" }, "Submit AI rewrite");
-            const cancel = element("button", { type: "button", className: "secondary" }, "Cancel");
+            const save = element("button", { type: "button", className: "waic-button waic-primary" }, "Save description");
+            const submit = element("button", { type: "button", className: "waic-button waic-secondary" }, "Submit AI rewrite");
+            const cancel = element("button", { type: "button", className: "waic-button waic-secondary" }, "Cancel");
             const setBusy = (busy) => {
                 currentDescription.disabled = busy;
                 rewritePrompt.disabled = busy;
@@ -3967,7 +3926,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             if (editorToolbar?.isConnected) return editorToolbar;
             const container = editorContainer();
             editorToolbar = element("section", {
-                className: `waic-editor${container === document.body ? " fallback" : ""}`,
+                className: `waic-ui waic-popup waic-editor${container === document.body ? " fallback" : ""}`,
                 role: "region",
                 "aria-label": "Proposal Editor",
             });
@@ -4222,10 +4181,10 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 instruction.disabled = addProposeBusy;
                 instruction.addEventListener("input", () => { addInstruction = instruction.value; });
                 const actions = element("div", { className: "actions" });
-                const propose = element("button", { type: "button" }, addProposeBusy ? "Proposing…" : "Propose");
+                const propose = element("button", { type: "button", className: "waic-button waic-primary" }, addProposeBusy ? "Proposing…" : "Propose");
                 propose.disabled = addProposeBusy;
                 propose.addEventListener("click", () => { void proposeAddedClosures(); });
-                const cancel = element("button", { type: "button", className: "secondary" }, "Cancel");
+                const cancel = element("button", { type: "button", className: "waic-button waic-secondary" }, "Cancel");
                 cancel.disabled = addProposeBusy;
                 cancel.addEventListener("click", () => finishAddSubMode(true));
                 actions.append(propose, cancel);
@@ -4256,15 +4215,15 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
                 toolbar.append(element("p", { className: "empty" }, "No proposals. Use Add closures or Exit editor."));
             }
             const actions = element("div", { className: "actions" });
-            const add = element("button", { type: "button" }, "Add closures");
+            const add = element("button", { type: "button", className: "waic-button waic-go" }, "Add closures");
             add.addEventListener("click", beginAddSubMode);
-            const switchDirection = element("button", { type: "button", className: "secondary" }, "Switch direction");
+            const switchDirection = element("button", { type: "button", className: "waic-button waic-secondary" }, "Switch direction");
             switchDirection.disabled = selectionCount === 0;
             switchDirection.addEventListener("click", switchSelectedDirections);
-            const remove = element("button", { type: "button", className: "danger" }, "Remove");
+            const remove = element("button", { type: "button", className: "waic-button waic-danger" }, "Remove");
             remove.disabled = selectionCount === 0;
             remove.addEventListener("click", removeSelectedProposals);
-            const exit = element("button", { type: "button", className: "forward" }, "Exit editor");
+            const exit = element("button", { type: "button", className: "waic-button waic-primary" }, "Exit editor");
             exit.addEventListener("click", exitEditorMode);
             actions.append(add, switchDirection, remove, exit);
             toolbar.append(actions);
@@ -4274,18 +4233,18 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             const corridorCount = new Set(summaries.map((summary) => summary.corridorId)).size;
             const rejectedCount = activeValidation.errors.length;
             const tabBar = element("div", {
-                className: "tab-bar",
+                className: "waic-tabs",
                 role: "tablist",
             });
             const validTab = element("button", {
                 type: "button",
-                className: `tab-button${editorProposalTab === "valid" ? " active" : ""}`,
+                className: "waic-tab",
                 role: "tab",
                 "aria-selected": String(editorProposalTab === "valid"),
             }, `Valid Proposals (${corridorCount})`);
             const rejectedTab = element("button", {
                 type: "button",
-                className: `tab-button${editorProposalTab === "rejected" ? " active" : ""}`,
+                className: "waic-tab",
                 role: "tab",
                 "aria-selected": String(editorProposalTab === "rejected"),
             }, `Rejected Proposals (${rejectedCount})`);
@@ -4866,9 +4825,7 @@ if (typeof window !== "undefined" && typeof GM_getValue !== "undefined") {
             void runApply();
         });
 
-        const style = element("style");
-        style.textContent = styles;
-        document.head.append(style);
+        kit.addStyles(styles);
 
         try {
             const { tabLabel, tabPane } = await sdk.Sidebar.registerScriptTab();
